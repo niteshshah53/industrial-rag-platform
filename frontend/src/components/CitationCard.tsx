@@ -81,7 +81,9 @@ export default function CitationCard({ citations }: Props) {
                       )}
                     </div>
                     <p className="text-gray-500 dark:text-gray-400 text-xs">
-                      Page {c.page_number} &middot; {Math.round(c.relevance_score * 100)}% relevance
+                      Page {c.page_number}
+                      {c.score_type === 'cosine' &&
+                        ` · ${Math.round(c.relevance_score * 100)}% similarity`}
                     </p>
 
                     {/* Snippet preview — always visible, click to see more */}
@@ -128,7 +130,7 @@ export default function CitationCard({ citations }: Props) {
                       </p>
                     </div>
                     <p className="mt-1 text-[10px] text-gray-400 dark:text-gray-600">
-                      Raw text extracted from PDF — spacing may vary for multi-column documents.
+                      Raw text extracted from the document. Spacing may differ from the original.
                     </p>
                   </div>
                 )}

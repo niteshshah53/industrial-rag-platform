@@ -12,18 +12,26 @@ import type {
 // In local dev: Vite proxy strips /api prefix → forwards to http://localhost:8000
 const API_BASE = '/api'
 
+/** Turn a failed response into an Error with a message fit to show the user. */
+async function toError(res: Response): Promise<Error> {
+  if (res.status === 413) return new Error('This file is too large to upload.')
+  if (res.status === 429) return new Error('Too many requests. Please wait a moment.')
+  try {
+    const body = await res.json()
+    // FastAPI validation errors put a list in `detail`; use its first message.
+    const detail = Array.isArray(body?.detail) ? body.detail[0]?.msg : body?.detail?.message
+    if (typeof detail === 'string') return new Error(detail)
+  } catch {
+    // The body was not JSON (for example an nginx error page).
+  }
+  return new Error(`Request failed (HTTP ${res.status}).`)
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, init)
-  if (!res.ok) {
-    let detail = `HTTP ${res.status}`
-    try {
-      const body = await res.json()
-      detail = body?.detail?.message ?? body?.detail ?? body?.message ?? detail
-    } catch {
-      // ignore JSON parse errors — keep the HTTP status message
-    }
-    throw new Error(detail)
-  }
+  if (!res.ok) throw await toError(res)
+  // Deletes and membership changes return 204 with no body to parse.
+  if (res.status === 204) return undefined as T
   return res.json() as Promise<T>
 }
 
@@ -123,16 +131,7 @@ export async function* streamChat(
     signal,
   })
 
-  if (!res.ok) {
-    let detail = `HTTP ${res.status}`
-    try {
-      const body = await res.json()
-      detail = body?.detail?.message ?? body?.detail ?? body?.message ?? detail
-    } catch {
-      // ignore
-    }
-    throw new Error(detail)
-  }
+  if (!res.ok) throw await toError(res)
 
   const reader = res.body!.getReader()
   const decoder = new TextDecoder()

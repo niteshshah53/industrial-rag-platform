@@ -10,7 +10,7 @@ function applyThemeClass(theme: Theme, mediaQuery: MediaQueryList): void {
     root.classList.remove('dark')
   } else {
     // system — follow OS preference
-    mediaQuery.matches ? root.classList.add('dark') : root.classList.remove('dark')
+    root.classList.toggle('dark', mediaQuery.matches)
   }
 }
 

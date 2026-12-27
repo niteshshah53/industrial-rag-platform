@@ -25,6 +25,8 @@ export interface Citation {
   page_number: number
   chunk_index: number
   relevance_score: number
+  /** 'rrf' scores only express rank order, so they are not shown as a percentage. */
+  score_type?: 'cosine' | 'rrf'
   snippet?: string
   text?: string
 }

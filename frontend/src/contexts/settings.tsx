@@ -5,7 +5,7 @@ const SETTINGS_KEY = 'rag_app_settings'
 
 const DEFAULTS: AppSettings = {
   topK: 5,
-  threshold: 0.3,
+  threshold: 0.5,
   theme: 'system',
   searchMode: 'hybrid',
 }

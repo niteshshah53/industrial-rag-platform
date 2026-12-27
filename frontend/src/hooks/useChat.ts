@@ -16,11 +16,11 @@ function readQuerySettings(): { topK: number; threshold: number; searchMode: 'de
     const parsed = raw ? JSON.parse(raw) : {}
     return {
       topK: typeof parsed.topK === 'number' ? parsed.topK : 5,
-      threshold: typeof parsed.threshold === 'number' ? parsed.threshold : 0.3,
+      threshold: typeof parsed.threshold === 'number' ? parsed.threshold : 0.5,
       searchMode: parsed.searchMode === 'dense' ? 'dense' : 'hybrid',
     }
   } catch {
-    return { topK: 5, threshold: 0.3, searchMode: 'hybrid' }
+    return { topK: 5, threshold: 0.5, searchMode: 'hybrid' }
   }
 }
 
