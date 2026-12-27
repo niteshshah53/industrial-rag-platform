@@ -36,9 +36,8 @@ Design decisions
   (asyncio.get_event_loop().run_in_executor) to avoid blocking the event loop.
 - pdfplumber is used for PDF over PyMuPDF for reliable text ordering on
   multi-column industrial documents.
-- python-docx is used for DOCX extraction; tables are intentionally
-  skipped in this release (Phase 5) as table data in industrial manuals
-  is rarely the primary narrative content and can confuse the chunker.
+- python-docx is used for DOCX extraction. Tables are read in place, one line
+  per row, because that is where manuals keep torques, intervals and part numbers.
 - TXT encoding detection: try UTF-8 first, fall back to latin-1 (covers
   virtually all Western-language industrial documentation).
 """
@@ -46,11 +45,15 @@ Design decisions
 from __future__ import annotations
 
 import io
+from typing import TYPE_CHECKING
 
 import pdfplumber
 
 from app.core.exceptions import InvalidFileTypeError, NoTextLayerError, PasswordProtectedError
 from app.core.logging import get_logger
+
+if TYPE_CHECKING:
+    from docx.table import Table
 
 logger = get_logger(__name__)
 
@@ -175,6 +178,17 @@ class PDFExtractor:
 # ── DOCX ───────────────────────────────────────────────────────────────────────
 
 
+def _table_to_text(table: Table) -> str:
+    """Write a table as one line per row: "Filter bolts | 45 Nm"."""
+    lines = []
+    for row in table.rows:
+        # python-docx returns a merged cell once per column it spans.
+        cells = {cell._tc: " ".join(cell.text.split()) for cell in row.cells}
+        if any(cells.values()):
+            lines.append(" | ".join(cells.values()))
+    return "\n".join(lines)
+
+
 class DocxExtractor:
     """
     Extracts text from DOCX byte content via python-docx.
@@ -184,11 +198,11 @@ class DocxExtractor:
     gives downstream chunking accurate page-number metadata for citations
     even though the numbers are virtual rather than real.
 
-    Only body paragraphs are extracted.  Tables are omitted in this release.
+    Paragraphs and tables are extracted in document order.
 
     Raises:
         InvalidFileTypeError: bytes cannot be parsed as a DOCX file.
-        NoTextLayerError:     document contains no paragraph text.
+        NoTextLayerError:     document contains no text.
     """
 
     def extract(self, content: bytes, filename: str) -> list[tuple[int, str]]:
@@ -202,7 +216,9 @@ class DocxExtractor:
         Returns:
             List of (page_number, text) tuples; page_number is 1-indexed virtual.
         """
-        from docx import Document  # python-docx; imported lazily to keep startup fast
+        # python-docx; imported lazily to keep startup fast
+        from docx import Document
+        from docx.text.paragraph import Paragraph
 
         try:
             doc = Document(io.BytesIO(content))
@@ -213,15 +229,18 @@ class DocxExtractor:
             )
             raise InvalidFileTypeError(filename) from exc
 
-        # Collect non-empty paragraph texts.
-        paras = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
+        blocks = [
+            block.text.strip() if isinstance(block, Paragraph) else _table_to_text(block)
+            for block in doc.iter_inner_content()
+        ]
+        blocks = [block for block in blocks if block]
 
-        if not paras:
+        if not blocks:
             raise NoTextLayerError(filename)
 
-        # Join paragraphs with double newlines so _split_into_virtual_pages
+        # Join blocks with double newlines so _split_into_virtual_pages
         # can break on paragraph boundaries.
-        full_text = "\n\n".join(paras)
+        full_text = "\n\n".join(blocks)
         pages = _split_into_virtual_pages(full_text)
 
         total_chars = sum(len(t) for _, t in pages)

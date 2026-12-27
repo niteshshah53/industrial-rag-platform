@@ -19,18 +19,24 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings, get_settings
-from app.main import app
+from app.core.metrics import query_stats
+
+# Tests must not depend on the developer's own .env file. Do this before
+# importing the app, which reads the settings once at import time.
+Settings.model_config["env_file"] = None
+
+from app.main import app  # noqa: E402
 
 # ── Settings ──────────────────────────────────────────────────────────────────
 
 
 @pytest.fixture(scope="session")
-def test_settings() -> Settings:
+def test_settings(tmp_path_factory) -> Settings:
     """
     Settings instance configured for the test environment.
 
     Overrides:
-      - upload_dir points to a temp-like path that won't conflict with dev data
+      - upload_dir is a temporary directory, removed by pytest
       - log_level is WARNING to reduce test output noise
       - log_format is text for readable pytest output
 
@@ -40,13 +46,17 @@ def test_settings() -> Settings:
         app_env="test",
         log_level="WARNING",
         log_format="text",
-        upload_dir="./test_uploads",
-        # Keep defaults for service URLs so integration tests
-        # can connect to locally running Docker services.
+        upload_dir=str(tmp_path_factory.mktemp("uploads")),
         ollama_base_url="http://localhost:11434",
         qdrant_host="localhost",
         qdrant_port=6333,
     )
+
+
+@pytest.fixture(autouse=True)
+def _reset_query_stats() -> None:
+    """Counters are process-wide, so clear them before every test."""
+    query_stats.reset()
 
 
 # ── HTTP Client ───────────────────────────────────────────────────────────────
@@ -70,7 +80,7 @@ def client(test_settings: Settings) -> TestClient:
     app.dependency_overrides.clear()
 
 
-# ── Phase 1 fixtures ──────────────────────────────────────────────────────────
+# ── Documents ─────────────────────────────────────────────────────────────────
 
 
 @pytest.fixture(scope="session")

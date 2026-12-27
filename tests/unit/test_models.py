@@ -1,5 +1,5 @@
 """
-Unit tests for Phase 1 core models.
+Unit tests for the core models.
 
 Verifies DocumentChunk, ChunkPayload, UploadResponse, and DocumentListResponse
 can be constructed and serialised correctly.

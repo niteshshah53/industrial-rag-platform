@@ -5,9 +5,13 @@ Tests liveness, readiness (mocked), and metrics endpoints.
 No Docker required — external service calls are mocked.
 """
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
+import httpx
+import pytest
 from fastapi.testclient import TestClient
+
+_MODELS = ["llama3.2:3b", "nomic-embed-text:latest"]
 
 
 class TestLiveness:
@@ -28,62 +32,45 @@ class TestLiveness:
             mock_client.assert_not_called()
 
 
+def _http_client(ollama_models: list[str] | None, qdrant_up: bool = True):
+    """Patch the readiness probe's HTTP client. None means Ollama is down."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/tags":
+            if ollama_models is None:
+                raise httpx.ConnectError("refused", request=request)
+            return httpx.Response(200, json={"models": [{"name": m} for m in ollama_models]})
+        if not qdrant_up:
+            raise httpx.ConnectError("refused", request=request)
+        return httpx.Response(200)
+
+    fake = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return patch("app.api.v1.routers.system.httpx.AsyncClient", return_value=fake)
+
+
 class TestReadiness:
     """GET /v1/health/ready checks external services."""
 
-    def test_returns_200_when_all_services_healthy(self, client: TestClient):
-        mock_response = AsyncMock()
-        mock_response.status_code = 200
-
-        with patch("app.api.v1.routers.system.httpx.AsyncClient") as mock_http:
-            mock_http.return_value.__aenter__.return_value.get = AsyncMock(
-                return_value=mock_response
-            )
+    @pytest.mark.parametrize(
+        ("models", "qdrant_up", "expected"),
+        [
+            (_MODELS, True, {"ollama": True, "models": True, "qdrant": True}),
+            (None, True, {"ollama": False, "models": False, "qdrant": True}),
+            (["llama3.2:3b"], True, {"ollama": True, "models": False, "qdrant": True}),
+            (_MODELS, False, {"ollama": True, "models": True, "qdrant": False}),
+        ],
+        ids=["all-up", "ollama-down", "model-still-downloading", "qdrant-down"],
+    )
+    def test_reports_each_dependency(self, client: TestClient, models, qdrant_up, expected):
+        with _http_client(models, qdrant_up):
             response = client.get("/v1/health/ready")
 
-        assert response.status_code == 200
-        data = response.json()
-        assert data["status"] == "ready"
-        assert data["services"]["ollama"] is True
-        assert data["services"]["qdrant"] is True
-
-    def test_returns_503_when_ollama_unreachable(self, client: TestClient):
-        import httpx
-
-        async def mock_get(url, **kwargs):
-            if "11434" in url:
-                raise httpx.ConnectError("Connection refused")
-            mock = AsyncMock()
-            mock.status_code = 200
-            return mock
-
-        with patch("app.api.v1.routers.system.httpx.AsyncClient") as mock_http:
-            mock_http.return_value.__aenter__.return_value.get = mock_get
-            response = client.get("/v1/health/ready")
-
-        assert response.status_code == 503
-        data = response.json()
-        assert data["status"] == "degraded"
-        assert data["services"]["ollama"] is False
-
-    def test_returns_503_when_qdrant_unreachable(self, client: TestClient):
-        import httpx
-
-        async def mock_get(url, **kwargs):
-            if "6333" in url or "healthz" in url:
-                raise httpx.ConnectError("Connection refused")
-            mock = AsyncMock()
-            mock.status_code = 200
-            return mock
-
-        with patch("app.api.v1.routers.system.httpx.AsyncClient") as mock_http:
-            mock_http.return_value.__aenter__.return_value.get = mock_get
-            response = client.get("/v1/health/ready")
-
-        assert response.status_code == 503
-        data = response.json()
-        assert data["status"] == "degraded"
-        assert data["services"]["qdrant"] is False
+        ready = all(expected.values())
+        assert response.status_code == (200 if ready else 503)
+        assert response.json() == {
+            "status": "ready" if ready else "degraded",
+            "services": expected,
+        }
 
 
 class TestMetrics:
@@ -125,3 +112,8 @@ class TestRequestId:
         custom_id = "my-test-request-id-123"
         response = client.get("/v1/health/live", headers={"X-Request-ID": custom_id})
         assert response.headers["X-Request-ID"] == custom_id
+
+    @pytest.mark.parametrize("bad_id", ["has spaces", "x" * 200, '{"json": 1}'])
+    def test_replaces_unsafe_request_id(self, client: TestClient, bad_id: str):
+        response = client.get("/v1/health/live", headers={"X-Request-ID": bad_id})
+        assert response.headers["X-Request-ID"] != bad_id

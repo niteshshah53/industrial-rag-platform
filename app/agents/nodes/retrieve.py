@@ -52,7 +52,9 @@ def build_retrieve_node(
         search_mode = state.get("search_mode", "hybrid")
 
         # document_ids (collection) takes priority over single document_id.
-        doc_filter = state.get("document_ids") or state.get("document_id")
+        # An empty collection must match nothing, so test for None, not falsiness.
+        document_ids = state.get("document_ids")
+        doc_filter = document_ids if document_ids is not None else state.get("document_id")
 
         logger.info(
             "Retrieve node: starting",
@@ -71,6 +73,7 @@ def build_retrieve_node(
             score_threshold=state["score_threshold"],
             document_id_filter=doc_filter,
             search_mode=search_mode,
+            history=state.get("conversation_history"),
         )
 
         logger.info(

@@ -124,3 +124,40 @@ class TestRetrieverDocumentFilter:
         assert len(result) == 1
         assert result[0].document_id == "doc-xyz"
         assert mock_qdrant.search.call_args.kwargs["document_id_filter"] == "doc-xyz"
+
+
+class TestRetrieverFollowUp:
+    HISTORY = [
+        {"role": "user", "content": "What oil does the pump need?"},
+        {"role": "assistant", "content": "ISO VG 46."},
+    ]
+
+    def _retrieve(self, results, history, top_k=5):
+        retriever, embedder, qdrant = _make_retriever()
+        qdrant.search.side_effect = results
+        chunks = retriever.retrieve("How often?", top_k, 0.5, history=history)
+        searched = [call.args[0] for call in embedder.embed_query.call_args_list]
+        return [c.chunk_id for c in chunks], searched
+
+    def test_also_searches_with_the_previous_question(self):
+        _, searched = self._retrieve([[], []], self.HISTORY)
+        assert searched == ["How often?", "What oil does the pump need? How often?"]
+
+    def test_interleaves_both_results_without_duplicates(self):
+        a, b, c = (_make_chunk(f"c-{i}", score=0.9 - i / 10) for i in range(3))
+        ids, _ = self._retrieve([[a, b], [c, a]], self.HISTORY)
+        assert ids == ["c-0", "c-2", "c-1"]
+
+    def test_returns_at_most_top_k(self):
+        a, b, c = (_make_chunk(f"c-{i}", score=0.9) for i in range(3))
+        ids, _ = self._retrieve([[a, b], [c]], self.HISTORY, top_k=2)
+        assert ids == ["c-0", "c-2"]
+
+    def test_long_previous_question_does_not_crowd_out_the_new_one(self):
+        _, searched = self._retrieve([[], []], [{"role": "user", "content": "x" * 5000}])
+        assert len(searched[1]) < 600
+        assert searched[1].endswith("How often?")
+
+    def test_history_without_a_user_message_changes_nothing(self):
+        _, searched = self._retrieve([[]], [{"role": "assistant", "content": "Hello"}])
+        assert searched == ["How often?"]

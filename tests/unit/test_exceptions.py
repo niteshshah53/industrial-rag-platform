@@ -62,9 +62,9 @@ class TestFileValidationErrors:
         exc = InvalidFileTypeError("evil.exe")
         assert "evil.exe" in exc.message
 
-    def test_file_too_large_status_422(self):
+    def test_file_too_large_status_413(self):
         exc = FileTooLargeError("big.pdf", size_mb=75.3, max_mb=50)
-        assert exc.status_code == 422
+        assert exc.status_code == 413
 
     def test_file_too_large_message_contains_sizes(self):
         exc = FileTooLargeError("big.pdf", size_mb=75.3, max_mb=50)

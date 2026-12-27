@@ -31,10 +31,6 @@ class TestSettingsDefaults:
         settings = Settings()
         assert settings.embedding_dimensions == 768
 
-    def test_default_distance_metric(self):
-        settings = Settings()
-        assert settings.qdrant_distance_metric == "Cosine"
-
     def test_default_chunk_size_is_character_based(self):
         """chunk_size_chars must be >> 512 to avoid the token/char confusion bug."""
         settings = Settings()
@@ -60,7 +56,7 @@ class TestDerivedProperties:
         assert settings.is_production is False
 
     def test_is_production_true_in_production(self):
-        settings = Settings(app_env="production")
+        settings = Settings(app_env="production", api_key="a-long-enough-test-key")
         assert settings.is_production is True
 
     def test_qdrant_url_format(self):
@@ -83,9 +79,13 @@ class TestValidators:
         with pytest.raises(ValidationError, match="log_format"):
             Settings(log_format="yaml")
 
-    def test_invalid_distance_metric_raises(self):
-        with pytest.raises(ValidationError, match="qdrant_distance_metric"):
-            Settings(qdrant_distance_metric="L2")
+    @pytest.mark.parametrize("key", ["", "too-short"])
+    def test_production_without_strong_api_key_raises(self, key: str):
+        with pytest.raises(ValidationError, match="API_KEY"):
+            Settings(app_env="production", api_key=key)
+
+    def test_api_key_is_hidden_when_settings_are_printed(self):
+        assert "a-secret-key-value" not in repr(Settings(api_key="a-secret-key-value"))
 
     def test_score_threshold_above_one_raises(self):
         with pytest.raises(ValidationError, match="relevance_score_threshold"):

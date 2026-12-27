@@ -11,9 +11,9 @@ Error handling:
   The graph's conditional edge after this node routes to END when error is set,
   and QueryService converts the error code to ServiceUnavailableError → HTTP 503.
 
-  Non-connectivity errors (model not found, malformed response, etc.) are
-  re-raised and become unhandled 500 responses — these indicate configuration
-  or deployment issues, not transient failures.
+  Timeouts and Ollama error responses (for example a model that is still being
+  downloaded) take the same path: from the caller's side the language model is
+  not available right now.
 
 Node signature (LangGraph convention):
     generate(state: RAGState) -> dict
@@ -24,28 +24,26 @@ Ollama connectivity failure.
 
 import time
 from collections.abc import Callable
+from typing import Any
 
 import httpx
 import ollama
 
 from app.agents.state import RAGState
 from app.core.logging import get_logger
-from app.core.prompts import RAG_SYSTEM_PROMPT, build_rag_prompt
+from app.core.prompts import build_chat_messages
 
 logger = get_logger(__name__)
 
-# Exception types that indicate Ollama is unreachable (not misconfigured).
-_CONNECTIVITY_ERRORS = (
-    ConnectionRefusedError,
-    ConnectionError,
-    httpx.ConnectError,
-    httpx.ConnectTimeout,
-)
+# Shared with the streaming path in QueryService.
+LLM_ERRORS = (ConnectionError, httpx.TransportError, ollama.ResponseError)
 
 
 def build_generate_node(
     llm_client: ollama.Client,
     llm_model: str,
+    llm_options: dict[str, Any] | None = None,
+    max_history_messages: int = 6,
 ) -> Callable[[RAGState], dict]:
     """
     Build the generate node with an injected Ollama client.
@@ -58,6 +56,8 @@ def build_generate_node(
         llm_client: Synchronous Ollama client (ollama.Client).
         llm_model:  Model identifier to pass to ollama.Client.chat(),
                     e.g. "llama3.2:3b".
+        llm_options: Ollama options such as temperature and num_ctx.
+        max_history_messages: How many prior messages to include.
 
     Returns:
         LangGraph node function: (state: RAGState) -> dict.
@@ -68,27 +68,21 @@ def build_generate_node(
         question = state["question"]
         context = state.get("context_string", "")
 
-        prompt = build_rag_prompt(question=question, context=context)
+        messages = build_chat_messages(
+            question=question,
+            context=context,
+            history=state.get("conversation_history"),
+            max_history_messages=max_history_messages,
+        )
         gen_start = time.monotonic()
 
         try:
-            # Build message list: system + prior turns + current question.
-            # Prior turns let the LLM resolve follow-up references ("that value",
-            # "the previous answer") without re-retrieving the same context.
-            history = state.get("conversation_history") or []
-            messages: list[dict] = [{"role": "system", "content": RAG_SYSTEM_PROMPT}]
-            messages.extend(history)
-            messages.append({"role": "user", "content": prompt})
-
-            response = llm_client.chat(
-                model=llm_model,
-                messages=messages,
-            )
+            response = llm_client.chat(model=llm_model, messages=messages, options=llm_options)
             answer = response.message.content.strip()
 
-        except _CONNECTIVITY_ERRORS as exc:
+        except LLM_ERRORS as exc:
             logger.warning(
-                "Generate node: Ollama unreachable",
+                "Generate node: language model unavailable",
                 extra={"request_id": request_id, "error": str(exc)},
             )
             return {"error": "service_unavailable"}

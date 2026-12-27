@@ -6,7 +6,7 @@ No Docker services required — all external clients are mocked.
 
 Test structure:
   TestRetrieveNode  — embedding call, parameter forwarding, result shape
-  TestAssembleNode  — sorting, char budget, context format
+  TestAssembleNode  — char budget, context format
   TestGenerateNode  — prompt construction, success path, error path
   TestCiteNode      — citation structure, ordering, empty input
 """
@@ -176,33 +176,8 @@ class TestAssembleNode:
 
         assert "Replace filter every 500 hours." in result["context_string"]
 
-    def test_sorts_chunks_by_score_descending(self):
-        chunks = [
-            _make_chunk("c-low", score=0.65, text="Low relevance."),
-            _make_chunk("c-high", score=0.92, text="High relevance."),
-            _make_chunk("c-mid", score=0.78, text="Mid relevance."),
-        ]
-        node = build_assemble_node(max_context_chars=8192)
-
-        result = node(_base_state(retrieved_chunks=chunks))
-
-        scores = [c.score for c in result["included_chunks"]]
-        assert scores == sorted(scores, reverse=True)
-
-    def test_highest_score_chunk_first_in_context(self):
-        chunks = [
-            _make_chunk("c-low", score=0.65, text="Low score text."),
-            _make_chunk("c-high", score=0.92, text="High score text."),
-        ]
-        node = build_assemble_node(max_context_chars=8192)
-
-        result = node(_base_state(retrieved_chunks=chunks))
-
-        context = result["context_string"]
-        assert context.index("High score text.") < context.index("Low score text.")
-
     def test_respects_character_budget(self):
-        # Budget of 100 chars — only the highest-score chunk should fit.
+        # Budget of 100 chars — only the first chunk should fit.
         chunks = [
             _make_chunk("c-0", score=0.95, text="A" * 60),
             _make_chunk("c-1", score=0.80, text="B" * 60),
@@ -405,7 +380,7 @@ class TestCiteNode:
         assert result["citations"][0].relevance_score == 0.8346
 
     def test_citation_order_matches_chunk_order(self):
-        """Citations preserve included_chunks order (already sorted by assembler)."""
+        """Citations preserve included_chunks order (the retriever ranks them)."""
         chunks = [
             _make_chunk("c-0", score=0.95, page_number=1),
             _make_chunk("c-1", score=0.82, page_number=3),

@@ -24,7 +24,8 @@ Design decisions:
 import uuid
 from datetime import UTC, datetime
 
-from sqlmodel import Field, Session, SQLModel, create_engine, select
+from sqlalchemy import event
+from sqlmodel import Field, Session, SQLModel, create_engine, func, select
 
 from app.core.logging import get_logger
 from app.core.models import CollectionRecord, DocumentRecord, DocumentStatus
@@ -94,13 +95,18 @@ class DocumentRepository:
     def __init__(self, db_path: str = "documents.db") -> None:
         self._engine = create_engine(
             f"sqlite:///{db_path}",
-            connect_args={"check_same_thread": False},
+            connect_args={"check_same_thread": False, "timeout": 10},
         )
+        event.listen(self._engine, "connect", _enable_wal)
 
     def create_tables(self) -> None:
         """Create all SQLModel tables. Safe to call multiple times (CREATE IF NOT EXISTS)."""
         SQLModel.metadata.create_all(self._engine)
         logger.info("Document registry tables created", extra={"db_path": str(self._engine.url)})
+
+    def close(self) -> None:
+        """Close pooled connections. Called at shutdown."""
+        self._engine.dispose()
 
     # ── Write ──────────────────────────────────────────────────────────────────
 
@@ -174,6 +180,27 @@ class DocumentRepository:
         logger.debug("Document deleted", extra={"document_id": document_id})
         return True
 
+    def fail_interrupted(self) -> int:
+        """
+        Mark documents left PENDING or PROCESSING by a crash or restart as FAILED.
+
+        Ingestion runs inside the API process, so nothing will ever finish these.
+        FAILED documents can be uploaded again. Returns how many were changed.
+        """
+        unfinished = (DocumentStatus.PENDING.value, DocumentStatus.PROCESSING.value)
+        with Session(self._engine) as session:
+            rows = session.exec(
+                select(DocumentRow).where(DocumentRow.status.in_(unfinished))  # type: ignore[attr-defined]
+            ).all()
+            for row in rows:
+                row.status = DocumentStatus.FAILED.value
+                row.error_message = (
+                    "Processing was interrupted by a restart. Please upload the file again."
+                )
+                session.add(row)
+            session.commit()
+            return len(rows)
+
     # ── Read ───────────────────────────────────────────────────────────────────
 
     def get_by_id(self, document_id: str) -> DocumentRecord | None:
@@ -200,7 +227,14 @@ class DocumentRepository:
             rows = session.exec(statement).all()
             return [self._to_record(row) for row in rows]
 
-    # ── Helpers ────────────────────────────────────────────────────────────────
+    def count_by_status(self) -> dict[DocumentStatus, int]:
+        """Return the number of documents in each status, including zeros."""
+        counts = dict.fromkeys(DocumentStatus, 0)
+        with Session(self._engine) as session:
+            statement = select(DocumentRow.status, func.count()).group_by(DocumentRow.status)
+            for status, count in session.exec(statement).all():
+                counts[DocumentStatus(status)] = count
+        return counts
 
     # ── Collection CRUD ────────────────────────────────────────────────────────
 
@@ -221,16 +255,18 @@ class DocumentRepository:
         )
         with Session(self._engine) as session:
             session.add(row)
-            for doc_id in (document_ids or []):
+            for doc_id in dict.fromkeys(document_ids or []):
                 session.add(CollectionMemberRow(collection_id=collection_id, document_id=doc_id))
             session.commit()
 
-        logger.debug("Collection created", extra={"collection_id": collection_id, "name": name})
+        logger.debug(
+            "Collection created", extra={"collection_id": collection_id, "collection_name": name}
+        )
         return CollectionRecord(
             collection_id=collection_id,
             name=name,
             description=description,
-            document_ids=list(document_ids or []),
+            document_ids=list(dict.fromkeys(document_ids or [])),
             created_at=now,
         )
 
@@ -241,7 +277,9 @@ class DocumentRepository:
             if row is None:
                 return None
             members = session.exec(
-                select(CollectionMemberRow).where(CollectionMemberRow.collection_id == collection_id)
+                select(CollectionMemberRow).where(
+                    CollectionMemberRow.collection_id == collection_id
+                )
             ).all()
             return CollectionRecord(
                 collection_id=row.collection_id,
@@ -257,23 +295,19 @@ class DocumentRepository:
             rows = session.exec(
                 select(CollectionRow).order_by(CollectionRow.created_at.desc())  # type: ignore[attr-defined]
             ).all()
-            result = []
-            for row in rows:
-                members = session.exec(
-                    select(CollectionMemberRow).where(
-                        CollectionMemberRow.collection_id == row.collection_id
-                    )
-                ).all()
-                result.append(
-                    CollectionRecord(
-                        collection_id=row.collection_id,
-                        name=row.name,
-                        description=row.description,
-                        document_ids=[m.document_id for m in members],
-                        created_at=row.created_at,
-                    )
+            members: dict[str, list[str]] = {}
+            for member in session.exec(select(CollectionMemberRow)).all():
+                members.setdefault(member.collection_id, []).append(member.document_id)
+            return [
+                CollectionRecord(
+                    collection_id=row.collection_id,
+                    name=row.name,
+                    description=row.description,
+                    document_ids=members.get(row.collection_id, []),
+                    created_at=row.created_at,
                 )
-            return result
+                for row in rows
+            ]
 
     def delete_collection(self, collection_id: str) -> bool:
         """Delete a collection and all its membership entries. Returns False if not found."""
@@ -282,7 +316,9 @@ class DocumentRepository:
             if row is None:
                 return False
             members = session.exec(
-                select(CollectionMemberRow).where(CollectionMemberRow.collection_id == collection_id)
+                select(CollectionMemberRow).where(
+                    CollectionMemberRow.collection_id == collection_id
+                )
             ).all()
             for m in members:
                 session.delete(m)
@@ -315,7 +351,9 @@ class DocumentRepository:
         """Return all document_ids belonging to a collection."""
         with Session(self._engine) as session:
             members = session.exec(
-                select(CollectionMemberRow).where(CollectionMemberRow.collection_id == collection_id)
+                select(CollectionMemberRow).where(
+                    CollectionMemberRow.collection_id == collection_id
+                )
             ).all()
             return [m.document_id for m in members]
 
@@ -359,6 +397,13 @@ class DocumentRepository:
 
 
 # ── Convenience ────────────────────────────────────────────────────────────────
+
+
+def _enable_wal(connection, _record) -> None:
+    """Let readers continue while a background ingestion writes."""
+    cursor = connection.cursor()
+    cursor.execute("PRAGMA journal_mode=WAL")
+    cursor.close()
 
 
 def utcnow() -> datetime:

@@ -106,7 +106,12 @@ def build_rag_graph(
         sparse_embedder=sparse_embedder,
     )
     assemble = build_assemble_node(max_context_chars=settings.max_context_chars)
-    generate = build_generate_node(llm_client=llm_client, llm_model=settings.llm_model)
+    generate = build_generate_node(
+        llm_client=llm_client,
+        llm_model=settings.llm_model,
+        llm_options=settings.llm_options,
+        max_history_messages=settings.max_history_messages,
+    )
     cite = build_cite_node()
 
     graph = StateGraph(RAGState)

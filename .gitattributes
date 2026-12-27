@@ -1,0 +1,5 @@
+# Shell scripts run inside Linux containers, so they must keep LF endings
+# even when the repository is cloned on Windows.
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.png binary

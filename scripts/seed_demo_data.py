@@ -13,16 +13,22 @@ Run via Makefile:
 
 Prerequisites:
     - Platform running: make dev
-    - fpdf2 installed: included in dev dependencies
+    - fpdf2 installed: included in the eval and dev extras
+
+Reads the API key from RAG_API_KEY, if the server requires one.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 
 import httpx
+
+API_KEY = os.getenv("RAG_API_KEY")
+HEADERS = {"X-API-Key": API_KEY} if API_KEY else {}
 
 # ── Demo document content ─────────────────────────────────────────────────────
 
@@ -172,13 +178,18 @@ MANUAL_SECTIONS = [
 
 
 def generate_manual_pdf() -> bytes:
-    """Generate the hydraulic system manual PDF using fpdf2."""
+    """Generate the hydraulic system manual PDF."""
+    return sections_to_pdf(MANUAL_SECTIONS)
+
+
+def sections_to_pdf(sections: list[str]) -> bytes:
+    """Render each section on its own page."""
     from fpdf import FPDF
 
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=20)
 
-    for section_text in MANUAL_SECTIONS:
+    for section_text in sections:
         pdf.add_page()
         pdf.set_font("Helvetica", size=11)
         pdf.multi_cell(0, 7, section_text)
@@ -194,6 +205,7 @@ def upload_document(base_url: str, pdf_bytes: bytes, filename: str) -> str:
     response = httpx.post(
         f"{base_url}/v1/documents/upload",
         files={"file": (filename, pdf_bytes, "application/pdf")},
+        headers=HEADERS,
         timeout=30.0,
     )
     response.raise_for_status()
@@ -207,7 +219,7 @@ def wait_for_ready(base_url: str, document_id: str, max_wait: int = 120) -> str:
     Returns the final status string.
     """
     for _ in range(max_wait // 2):
-        resp = httpx.get(f"{base_url}/v1/documents/{document_id}", timeout=10.0)
+        resp = httpx.get(f"{base_url}/v1/documents/{document_id}", headers=HEADERS, timeout=10.0)
         resp.raise_for_status()
         status = resp.json()["status"]
         if status in ("READY", "FAILED"):
@@ -271,15 +283,14 @@ def main() -> int:
 
     if status == "READY":
         # Get chunk count
-        resp = httpx.get(f"{args.base_url}/v1/documents/{doc_id}", timeout=10.0)
+        resp = httpx.get(f"{args.base_url}/v1/documents/{doc_id}", headers=HEADERS, timeout=10.0)
         chunk_count = resp.json().get("chunk_count", "?")
         print(f"  ✓ Ingestion complete — {chunk_count} chunks stored in Qdrant")
         print()
         print("  Demo document is ready. Run evaluation with:")
         print("    make eval")
-        print("    python evaluation/run_ragas.py")
     elif status == "FAILED":
-        resp = httpx.get(f"{args.base_url}/v1/documents/{doc_id}", timeout=10.0)
+        resp = httpx.get(f"{args.base_url}/v1/documents/{doc_id}", headers=HEADERS, timeout=10.0)
         error = resp.json().get("error_message", "unknown error")
         print(f"  ✗ Ingestion failed: {error}")
         print("  Check Ollama is running and nomic-embed-text is available:")

@@ -141,6 +141,41 @@ class TestDocumentRepositoryDelete:
         assert records[0].document_id == "doc-002"
 
 
+class TestRestartRecovery:
+    def test_unfinished_documents_become_failed(self, repo):
+        for i, status in enumerate(DocumentStatus):
+            repo.insert(_make_record(f"doc-{status}", file_hash=f"h{i}"))
+            repo.update_status(f"doc-{status}", status)
+
+        assert repo.fail_interrupted() == 2
+
+        assert repo.get_by_id("doc-PENDING").status == DocumentStatus.FAILED
+        assert "restart" in repo.get_by_id("doc-PROCESSING").error_message
+        assert repo.get_by_id("doc-READY").status == DocumentStatus.READY
+
+    def test_count_by_status_includes_zeros(self, repo):
+        repo.insert(_make_record())
+        counts = repo.count_by_status()
+        assert sum(counts.values()) == 1
+        assert set(counts) == set(DocumentStatus)
+
+
+class TestCollections:
+    def test_create_works_with_debug_logging(self, repo, caplog):
+        """Logging must not use reserved field names, which raise at DEBUG level."""
+        caplog.set_level("DEBUG")
+        assert repo.create_collection("Pumps", document_ids=["a", "a", "b"]).document_ids == [
+            "a",
+            "b",
+        ]
+
+    def test_list_returns_members_of_each_collection(self, repo):
+        repo.create_collection("One", document_ids=["a"])
+        repo.create_collection("Two", document_ids=["b", "c"])
+        members = {c.name: sorted(c.document_ids) for c in repo.list_collections()}
+        assert members == {"One": ["a"], "Two": ["b", "c"]}
+
+
 class TestDocumentRepositoryIsolation:
     def test_separate_instances_share_same_file(self, tmp_path):
         """Two repository instances pointing at the same file should share state."""

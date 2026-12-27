@@ -14,8 +14,7 @@ Design decisions:
     integrate naturally with FastAPI route handlers.
   - CPU-bound work in thread pool: pdfplumber parsing, text splitting, and
     Ollama embedding are all synchronous. We wrap the entire sync pipeline in
-    asyncio.get_event_loop().run_in_executor(None, ...) to avoid blocking the
-    event loop. A semaphore (ingestion_concurrency) caps parallel ingestions
+    asyncio.to_thread() to avoid blocking the event loop. A semaphore (ingestion_concurrency) caps parallel ingestions
     to prevent OOM from simultaneous large documents.
   - Failure isolation: any exception inside the background task is caught,
     the document is marked FAILED, and the exception is re-logged. Qdrant
@@ -26,32 +25,40 @@ Design decisions:
 
 Concurrency model:
   asyncio.Semaphore(ingestion_concurrency) ensures at most N ingestion pipelines
-  run simultaneously. Each pipeline is a single run_in_executor call executing
-  the entire sync pipeline on a thread pool thread.
+  run simultaneously. This relies on one IngestionService being shared by all
+  requests; see app/services/container.py.
+
+Known limit:
+  Jobs live in this process. If it stops, unfinished documents are marked FAILED
+  at the next start (DocumentRepository.fail_interrupted) and must be uploaded
+  again. Running several API replicas would need an external job queue.
 """
 
 import asyncio
 import hashlib
+import time
 import uuid
 from datetime import UTC, datetime
-from functools import partial
 from typing import TYPE_CHECKING
 
 from app.core.config import Settings
 from app.core.exceptions import (
+    AppError,
     DocumentAlreadyExistsError,
     DocumentNotFoundError,
     FileTooLargeError,
+    IngestionError,
 )
 from app.core.logging import get_logger
+from app.core.metrics import INGESTION_DURATION, INGESTIONS
 from app.core.models import DocumentListResponse, DocumentRecord, DocumentStatus, UploadResponse
 from app.db.document_repository import DocumentRepository
 from app.db.qdrant_repository import QdrantRepository
 from app.rag.chunker import DocumentChunker
-from app.rag.embedder import OllamaEmbedder
 from app.rag.extractor import get_extractor
 
 if TYPE_CHECKING:
+    from app.rag.embedder import OllamaEmbedder
     from app.rag.sparse_embedder import SparseEmbedder
 
 logger = get_logger(__name__)
@@ -65,6 +72,8 @@ class IngestionService:
         settings: Application settings (model names, limits, concurrency).
         doc_repo: SQLite document registry.
         qdrant_repo: Qdrant vector store repository.
+        embedder: Dense embedding model.
+        sparse_embedder: Optional BM25 model for hybrid search.
     """
 
     def __init__(
@@ -72,11 +81,13 @@ class IngestionService:
         settings: Settings,
         doc_repo: DocumentRepository,
         qdrant_repo: QdrantRepository,
+        embedder: "OllamaEmbedder",
         sparse_embedder: "SparseEmbedder | None" = None,
     ) -> None:
         self._settings = settings
         self._doc_repo = doc_repo
         self._qdrant_repo = qdrant_repo
+        self._embedder = embedder
         self._sparse_embedder = sparse_embedder
         self._semaphore = asyncio.Semaphore(settings.ingestion_concurrency)
 
@@ -159,20 +170,15 @@ class IngestionService:
         Designed to be passed directly to FastAPI BackgroundTasks:
             background_tasks.add_task(service.run_ingestion, doc_id, content)
 
-        Acquires the concurrency semaphore before starting. The entire
-        sync pipeline runs in a single run_in_executor call to avoid
-        blocking the asyncio event loop.
+        Waits for a free slot, then runs the synchronous pipeline in a worker
+        thread so the event loop stays free.
 
         Args:
             document_id: UUID of the already-persisted PENDING document.
-            content: Raw PDF bytes to ingest.
+            content: Raw file bytes to ingest.
         """
         async with self._semaphore:
-            loop = asyncio.get_event_loop()
-            await loop.run_in_executor(
-                None,
-                partial(self._run_ingestion_sync, document_id, content),
-            )
+            await asyncio.to_thread(self._run_ingestion_sync, document_id, content)
 
     def get_document(self, document_id: str) -> DocumentRecord:
         """
@@ -205,8 +211,10 @@ class IngestionService:
         if record is None:
             raise DocumentNotFoundError(document_id)
 
-        loop = asyncio.get_event_loop()
-        await loop.run_in_executor(None, partial(self._qdrant_repo.delete_document, document_id))
+        # Vectors first: if Qdrant is down, this fails and the document stays
+        # listed, so the user can retry. An ingestion that is still running
+        # notices the missing record and removes its own vectors.
+        await asyncio.to_thread(self._qdrant_repo.delete_document, document_id)
         self._doc_repo.remove_document_from_all_collections(document_id)
         self._doc_repo.delete(document_id)
 
@@ -220,7 +228,7 @@ class IngestionService:
 
         Steps:
           1. Mark document PROCESSING
-          2. Extract text pages with pdfplumber
+          2. Extract text pages
           3. Chunk with RecursiveCharacterTextSplitter
           4. Embed with Ollama
           5. Upsert to Qdrant
@@ -228,13 +236,17 @@ class IngestionService:
           On any error: mark FAILED, attempt Qdrant cleanup, re-log.
         """
         logger.info("Ingestion pipeline started", extra={"document_id": document_id})
+        started = time.monotonic()
 
         try:
+            record = self._doc_repo.get_by_id(document_id)
+            if record is None:
+                logger.info("Document deleted while queued", extra={"document_id": document_id})
+                return
             self._doc_repo.update_status(document_id, DocumentStatus.PROCESSING)
 
             # Step 1: Extract — pick the right extractor from content + filename
-            record = self._doc_repo.get_by_id(document_id)
-            filename = record.filename if record else "unknown"
+            filename = record.filename
             extractor = get_extractor(content, filename)
             pages = extractor.extract(content, filename)
 
@@ -246,23 +258,17 @@ class IngestionService:
             chunks = chunker.chunk(pages=pages, document_id=document_id, filename=filename)
 
             if not chunks:
-                raise ValueError("Chunker produced zero chunks — document may be empty.")
+                raise IngestionError("The document contains no usable text.")
 
             # Step 3: Dense embed
-            embedder = OllamaEmbedder(
-                base_url=self._settings.ollama_base_url,
-                model=self._settings.embedding_model,
-                batch_size=self._settings.embedding_batch_size,
-            )
-            chunk_vector_pairs = embedder.embed(chunks)
+            chunk_vector_pairs = self._embedder.embed(chunks)
             embedded_chunks = [c for c, _ in chunk_vector_pairs]
             vectors = [v for _, v in chunk_vector_pairs]
 
             # Step 3b: Sparse embed (BM25) for hybrid search
             sparse_vectors = None
             if self._sparse_embedder is not None:
-                texts = [chunk.text for chunk in embedded_chunks]
-                sparse_vectors = self._sparse_embedder.embed_texts(texts)
+                sparse_vectors = self._sparse_embedder.embed_chunks(embedded_chunks)
                 logger.debug(
                     "Sparse vectors generated",
                     extra={"document_id": document_id, "count": len(sparse_vectors)},
@@ -271,6 +277,12 @@ class IngestionService:
             # Step 4: Upsert to Qdrant (dense + sparse when available)
             self._qdrant_repo.upsert_chunks(embedded_chunks, vectors, sparse_vectors)
 
+            # The user may have deleted the document while it was processing.
+            if self._doc_repo.get_by_id(document_id) is None:
+                self._qdrant_repo.delete_document(document_id)
+                logger.info("Document deleted during ingestion", extra={"document_id": document_id})
+                return
+
             # Step 5: Mark READY
             self._doc_repo.update_status(
                 document_id,
@@ -278,16 +290,25 @@ class IngestionService:
                 chunk_count=len(chunks),
             )
 
+            INGESTIONS.labels(outcome="ready").inc()
+            INGESTION_DURATION.observe(time.monotonic() - started)
             logger.info(
                 "Ingestion pipeline complete",
                 extra={"document_id": document_id, "chunk_count": len(chunks)},
             )
 
         except Exception as exc:
-            error_message = f"{type(exc).__name__}: {exc}"
+            INGESTIONS.labels(outcome="failed").inc()
+            # AppError messages are written for users. Anything else may expose
+            # internals, so the details go to the log only.
+            error_message = (
+                exc.message
+                if isinstance(exc, AppError)
+                else "The document could not be processed. See the server log for details."
+            )
             logger.error(
                 "Ingestion pipeline failed",
-                extra={"document_id": document_id, "error": error_message},
+                extra={"document_id": document_id, "error": f"{type(exc).__name__}: {exc}"},
                 exc_info=exc,
             )
             # Attempt to clean up any partial Qdrant writes.

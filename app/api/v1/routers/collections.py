@@ -19,8 +19,9 @@ Design decisions:
     IngestionService.delete_document).
 """
 
-from fastapi import APIRouter, Depends, status
 from typing import Annotated
+
+from fastapi import APIRouter, Depends, status
 
 from app.api.dependencies import get_document_repository
 from app.core.exceptions import CollectionNotFoundError

@@ -2,7 +2,7 @@
 Unit tests for the context assembler.
 
 Tests verify:
-  - Score-descending sort before budget enforcement
+  - The retriever's order is kept
   - Character budget respected
   - Empty input handling
   - Included vs. dropped chunk tracking
@@ -44,27 +44,16 @@ class TestAssembleContextEmptyInput:
         assert included == []
 
 
-class TestAssembleContextSorting:
-    def test_highest_score_chunk_comes_first_in_context(self):
+class TestAssembleContextOrder:
+    def test_keeps_the_retriever_order(self):
+        """Follow-up searches interleave two rankings, so scores need not descend."""
         chunks = [
-            _make_chunk("c-low", 0.65, text="Low relevance text content."),
-            _make_chunk("c-high", 0.92, text="High relevance text content."),
-            _make_chunk("c-mid", 0.78, text="Medium relevance text content."),
+            _make_chunk("c-0", 0.60, text="Best text."),
+            _make_chunk("c-1", 0.95, text="Second text."),
         ]
         context, included = assemble_context(chunks=chunks, max_chars=8192)
-        assert included[0].chunk_id == "c-high"
-        assert included[1].chunk_id == "c-mid"
-        assert included[2].chunk_id == "c-low"
-
-    def test_context_string_reflects_sorted_order(self):
-        chunks = [
-            _make_chunk("c-0", 0.60, text="Lower score text."),
-            _make_chunk("c-1", 0.95, text="Higher score text."),
-        ]
-        context, _ = assemble_context(chunks=chunks, max_chars=8192)
-        higher_pos = context.index("Higher score text.")
-        lower_pos = context.index("Lower score text.")
-        assert higher_pos < lower_pos
+        assert [c.chunk_id for c in included] == ["c-0", "c-1"]
+        assert context.index("Best text.") < context.index("Second text.")
 
 
 class TestAssembleContextBudget:

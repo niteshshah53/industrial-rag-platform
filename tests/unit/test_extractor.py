@@ -152,6 +152,26 @@ class TestPDFExtractorFilenameInErrors:
 # ── TestDocxExtractor ──────────────────────────────────────────────────────────
 
 
+def test_docx_tables_are_extracted_in_place():
+    from docx import Document
+
+    doc = Document()
+    doc.add_paragraph("Tightening torques")
+    table = doc.add_table(rows=3, cols=2)
+    table.cell(0, 0).merge(table.cell(0, 1)).text = "Filter housing"
+    table.cell(1, 0).text, table.cell(1, 1).text = "Bolts", "45 Nm"
+    doc.add_paragraph("Use a calibrated wrench.")
+    buffer = io.BytesIO()
+    doc.save(buffer)
+
+    pages = DocxExtractor().extract(buffer.getvalue(), "torques.docx")
+
+    # The merged cell appears once and the empty row is dropped.
+    assert pages == [
+        (1, "Tightening torques\n\nFilter housing\nBolts | 45 Nm\n\nUse a calibrated wrench.")
+    ]
+
+
 class TestDocxExtractorTextExtraction:
     def test_extracts_text_from_valid_docx(self):
         content = _make_docx(["Hydraulic pump specifications and torque values for maintenance."])

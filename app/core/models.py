@@ -4,20 +4,16 @@ Shared domain models for the Industrial RAG Platform.
 These Pydantic models represent the core data structures that flow
 between layers. They are defined here (Core Layer) so that all layers
 can import them without creating circular dependencies.
-
-Models are added per phase:
-  Phase 0 (this file): DocumentStatus, DocumentRecord
-  Phase 1:             DocumentChunk, ChunkPayload, UploadResponse, DocumentListResponse
-  Phase 2:             RetrievedChunk, Citation, QueryRequest, QueryResponse
 """
 
 from datetime import datetime
 from enum import StrEnum
+from pathlib import PurePath
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-# ── Phase 0 ───────────────────────────────────────────────────────────────────
+# ── Documents ─────────────────────────────────────────────────────────────────
 
 
 class DocumentStatus(StrEnum):
@@ -75,7 +71,7 @@ class DocumentRecord(BaseModel):
     )
 
 
-# ── Phase 1 ───────────────────────────────────────────────────────────────────
+# ── Chunks and uploads ────────────────────────────────────────────────────────
 
 
 class DocumentChunk(BaseModel):
@@ -96,6 +92,19 @@ class DocumentChunk(BaseModel):
     page_number: int = Field(description="1-indexed page number the chunk originates from")
     chunk_index: int = Field(description="0-indexed position of this chunk within the document")
     char_count: int = Field(description="Character count of the text field")
+
+    @property
+    def embedding_text(self) -> str:
+        """
+        The text to index: the document title followed by the chunk.
+
+        A chunk such as "Replace the filter every 500 hours" does not say which
+        machine it is about, so on its own it cannot be told apart from the same
+        section in a sibling manual. `text` stays unchanged for display. The
+        effect is measured by evaluation/retrieval_eval.py.
+        """
+        title = PurePath(self.filename).stem.replace("_", " ")
+        return f"{title}\n{self.text}"
 
 
 class ChunkPayload(BaseModel):
@@ -147,7 +156,7 @@ class DocumentListResponse(BaseModel):
     total: int = Field(description="Total number of documents")
 
 
-# ── Phase 2 ───────────────────────────────────────────────────────────────────
+# ── Queries and answers ───────────────────────────────────────────────────────
 
 
 class RetrievedChunk(BaseModel):
@@ -160,7 +169,13 @@ class RetrievedChunk(BaseModel):
 
     chunk_id: str = Field(description="Matches the chunk_id stored in Qdrant payload")
     text: str = Field(description="Chunk text content")
-    score: float = Field(description="Cosine similarity score from Qdrant [0, 1]")
+    score: float = Field(
+        description="Cosine similarity in dense mode, or a rank-fusion score in hybrid mode"
+    )
+    score_type: Literal["cosine", "rrf"] = Field(
+        default="cosine",
+        description="What `score` measures. The two scales are not comparable.",
+    )
     document_id: str = Field(description="Parent document UUID")
     filename: str = Field(description="Original filename for citation display")
     page_number: int = Field(description="1-indexed page number the chunk originates from")
@@ -189,7 +204,13 @@ class Citation(BaseModel):
     document_name: str = Field(description="Original filename of the source document")
     page_number: int = Field(description="Page the cited passage appears on (1-indexed)")
     chunk_index: int = Field(description="Position of the chunk within the document")
-    relevance_score: float = Field(description="Cosine similarity score of this chunk [0, 1]")
+    relevance_score: float = Field(
+        description="Cosine similarity (dense) or rank-fusion score (hybrid); see score_type"
+    )
+    score_type: Literal["cosine", "rrf"] = Field(
+        default="cosine",
+        description="'rrf' scores only express rank order and must not be shown as a percentage",
+    )
     snippet: str = Field(
         default="",
         description=(
@@ -213,7 +234,7 @@ class ConversationTurn(BaseModel):
     """
 
     role: Literal["user", "assistant"] = Field(description="Message role")
-    content: str = Field(min_length=1, description="Message text")
+    content: str = Field(min_length=1, max_length=20_000, description="Message text")
 
 
 class QueryRequest(BaseModel):
@@ -224,7 +245,7 @@ class QueryRequest(BaseModel):
             "example": {
                 "question": "What is the maximum operating temperature of the hydraulic system?",
                 "top_k": 5,
-                "score_threshold": 0.6,
+                "score_threshold": 0.5,
                 "document_id": None,
                 "include_contexts": False,
             }
@@ -236,17 +257,20 @@ class QueryRequest(BaseModel):
         max_length=1000,
         description="Natural-language question to answer using the document corpus",
     )
-    top_k: int = Field(
-        default=5,
+    top_k: int | None = Field(
+        default=None,
         ge=1,
         le=20,
-        description="Maximum number of chunks to retrieve from Qdrant",
+        description="Maximum number of chunks to retrieve. Defaults to DEFAULT_TOP_K.",
     )
-    score_threshold: float = Field(
-        default=0.6,
+    score_threshold: float | None = Field(
+        default=None,
         ge=0.0,
         le=1.0,
-        description="Minimum cosine similarity score for a chunk to be included",
+        description=(
+            "Minimum cosine similarity for a chunk to be included. "
+            "Defaults to RELEVANCE_SCORE_THRESHOLD."
+        ),
     )
     document_id: str | None = Field(
         default=None,
@@ -277,11 +301,10 @@ class QueryRequest(BaseModel):
     )
     conversation_history: list[ConversationTurn] = Field(
         default_factory=list,
+        max_length=50,
         description=(
-            "Prior conversation turns for multi-turn context. The client sends the last "
-            "N completed turns (user + assistant alternating). These are prepended to the "
-            "LLM message list so the model can resolve follow-up references. "
-            "Capped client-side; server applies no additional truncation."
+            "Prior conversation messages, oldest first, so the model can resolve follow-up "
+            "references. The server passes only the latest MAX_HISTORY_MESSAGES to the LLM."
         ),
     )
 
@@ -331,7 +354,7 @@ class QueryResponse(BaseModel):
     )
 
 
-# ── Phase 7 Step 5 — Multi-Document Collections ───────────────────────────────
+# ── Collections ───────────────────────────────────────────────────────────────
 
 
 class CollectionRecord(BaseModel):

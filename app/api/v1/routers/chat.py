@@ -76,8 +76,9 @@ async def stream_query(
     and latency once generation is complete.
     """
     request_id = getattr(request.state, "request_id", None)
+    scope = service.resolve_scope(query_request)  # raises 404 before streaming starts
     return StreamingResponse(
-        service.stream_query(query_request, request_id=request_id),
+        service.stream_query(query_request, scope, request_id=request_id),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

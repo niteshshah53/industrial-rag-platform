@@ -126,7 +126,7 @@ class TestUploadEndpoint:
         assert response.status_code == 422
         assert response.json()["detail"]["code"] == "INVALID_FILE_TYPE"
 
-    def test_returns_422_for_file_too_large(self, client: TestClient):
+    def test_returns_413_for_file_too_large(self, client: TestClient):
         mock_svc = _mock_service()
         mock_svc.upload.side_effect = FileTooLargeError("big.pdf", size_mb=75.0, max_mb=50)
 
@@ -141,7 +141,7 @@ class TestUploadEndpoint:
         finally:
             del client.app.dependency_overrides[get_ingestion_service]
 
-        assert response.status_code == 422
+        assert response.status_code == 413
         assert response.json()["detail"]["code"] == "FILE_TOO_LARGE"
 
     def test_returns_409_for_duplicate(self, client: TestClient):

@@ -7,16 +7,25 @@ Tests verify batching logic, error mapping, and output shape.
 
 from unittest.mock import MagicMock, patch
 
+import httpx
+import ollama
 import pytest
 
 from app.core.exceptions import ServiceUnavailableError
 from app.core.models import DocumentChunk
 from app.rag.embedder import OllamaEmbedder
 
+
+@pytest.fixture(autouse=True)
+def _no_waiting(monkeypatch):
+    monkeypatch.setattr("app.rag.embedder.time.sleep", lambda _seconds: None)
+
+
 # ── Fixtures ───────────────────────────────────────────────────────────────────
 
 
-def _make_chunk(chunk_index: int = 0, text: str = "Sample text for embedding.") -> DocumentChunk:
+def _make_chunk(chunk_index: int = 0, text: str | None = None) -> DocumentChunk:
+    text = "x" * (chunk_index + 1) if text is None else text
     return DocumentChunk(
         chunk_id=f"chunk-{chunk_index:04d}",
         document_id="doc-123",
@@ -36,6 +45,14 @@ def _make_embedder(batch_size: int = 4) -> OllamaEmbedder:
     )
 
 
+def _embedder_with_fake_client(batch_size: int = 4) -> tuple[OllamaEmbedder, MagicMock]:
+    """Embedder whose client returns a one-number vector: the length of each text."""
+    client = MagicMock()
+    client.embed.side_effect = lambda model, input: {"embeddings": [[len(t)] for t in input]}
+    with patch("app.rag.embedder.ollama.Client", return_value=client):
+        return _make_embedder(batch_size), client
+
+
 # ── Tests ──────────────────────────────────────────────────────────────────────
 
 
@@ -47,108 +64,79 @@ class TestOllamaEmbedderEmptyInput:
 
 
 class TestOllamaEmbedderNormalPath:
-    def test_returns_chunk_vector_pairs(self):
-        fake_vector = [0.1] * 768
-        chunks = [_make_chunk(0), _make_chunk(1)]
-
-        with patch.object(OllamaEmbedder, "_embed_one", return_value=fake_vector):
-            embedder = _make_embedder()
-            pairs = embedder.embed(chunks)
-
-        assert len(pairs) == 2
-        for chunk, vector in pairs:
-            assert isinstance(chunk, DocumentChunk)
-            assert vector == fake_vector
-
-    def test_output_order_matches_input_order(self):
-        vectors = [[float(i)] * 768 for i in range(5)]
+    def test_pairs_each_chunk_with_its_own_vector(self):
         chunks = [_make_chunk(i) for i in range(5)]
-        call_count = 0
+        embedder, _ = _embedder_with_fake_client(batch_size=2)
 
-        def fake_embed(text: str) -> list[float]:
-            nonlocal call_count
-            result = vectors[call_count]
-            call_count += 1
-            return result
+        pairs = embedder.embed(chunks)
 
-        with patch.object(OllamaEmbedder, "_embed_one", side_effect=fake_embed):
-            embedder = _make_embedder()
-            pairs = embedder.embed(chunks)
+        assert [chunk for chunk, _ in pairs] == chunks
+        # The fake returns [length of text], so a mix-up would be visible.
+        assert [vector for _, vector in pairs] == [[len(c.embedding_text)] for c in chunks]
 
-        for i, (chunk, vector) in enumerate(pairs):
-            assert chunk.chunk_index == i
-            assert vector == vectors[i]
+    def test_document_title_is_embedded_with_the_text(self):
+        embedder, client = _embedder_with_fake_client()
+        chunk = _make_chunk(text="Replace the filter.").model_copy(
+            update={"filename": "HY-850_service_manual.pdf"}
+        )
+        embedder.embed([chunk])
+        assert client.embed.call_args.kwargs["input"] == [
+            "HY-850 service manual\nReplace the filter."
+        ]
 
-    def test_chunk_objects_preserved_in_output(self):
-        fake_vector = [0.0] * 768
-        chunk = _make_chunk(0, text="Unique text for this test.")
-
-        with patch.object(OllamaEmbedder, "_embed_one", return_value=fake_vector):
-            embedder = _make_embedder()
-            pairs = embedder.embed([chunk])
-
-        returned_chunk, _ = pairs[0]
-        assert returned_chunk is chunk
+    def test_embed_query_returns_one_vector(self):
+        embedder, _ = _embedder_with_fake_client()
+        assert embedder.embed_query("four") == [4]
 
 
 class TestOllamaEmbedderBatching:
-    def test_all_chunks_embedded_across_batches(self):
-        """With batch_size=3 and 7 chunks, all 7 must be embedded."""
-        fake_vector = [0.5] * 768
-        chunks = [_make_chunk(i) for i in range(7)]
+    def test_sends_one_request_per_batch(self):
+        """7 chunks with batch_size=3 need 3 requests, not 7."""
+        embedder, client = _embedder_with_fake_client(batch_size=3)
 
-        with patch.object(OllamaEmbedder, "_embed_one", return_value=fake_vector):
-            embedder = _make_embedder(batch_size=3)
-            pairs = embedder.embed(chunks)
+        pairs = embedder.embed([_make_chunk(i) for i in range(7)])
 
         assert len(pairs) == 7
-
-    def test_single_item_batch(self):
-        fake_vector = [1.0] * 768
-        chunks = [_make_chunk(0)]
-
-        with patch.object(OllamaEmbedder, "_embed_one", return_value=fake_vector):
-            embedder = _make_embedder(batch_size=1)
-            pairs = embedder.embed(chunks)
-
-        assert len(pairs) == 1
+        assert [len(call.kwargs["input"]) for call in client.embed.call_args_list] == [3, 3, 1]
 
 
 class TestOllamaEmbedderErrorHandling:
-    def test_connection_refused_string_raises_service_unavailable(self):
-        """Ollama raises generic exceptions with 'connection' in the message."""
-        chunks = [_make_chunk(0)]
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ConnectionError("Connection refused"),
+            httpx.ReadTimeout("timed out"),
+            ollama.ResponseError("model 'nomic-embed-text' not found", 404),
+        ],
+    )
+    def test_unavailable_model_raises_service_unavailable(self, error: Exception):
+        embedder, client = _embedder_with_fake_client()
+        client.embed.side_effect = error
 
-        mock_client = MagicMock()
-        mock_client.embeddings.side_effect = Exception("Connection refused to localhost:11434")
-
-        with patch("app.rag.embedder.ollama.Client", return_value=mock_client):
-            embedder = _make_embedder()
-            with pytest.raises(ServiceUnavailableError) as exc_info:
-                embedder.embed(chunks)
+        with pytest.raises(ServiceUnavailableError) as exc_info:
+            embedder.embed([_make_chunk(0)])
 
         assert exc_info.value.service == "ollama"
 
-    def test_timeout_error_raises_service_unavailable(self):
-        """Timeout errors should map to ServiceUnavailableError."""
-        chunks = [_make_chunk(0)]
+    def test_recovers_from_a_temporary_failure(self):
+        embedder, client = _embedder_with_fake_client()
+        client.embed.side_effect = [
+            ollama.ResponseError("EOF", 400),
+            {"embeddings": [[0.5]]},
+        ]
+        assert embedder.embed_query("x") == [0.5]
 
-        mock_client = MagicMock()
-        mock_client.embeddings.side_effect = Exception("timeout waiting for response")
-
-        with patch("app.rag.embedder.ollama.Client", return_value=mock_client):
-            embedder = _make_embedder()
-            with pytest.raises(ServiceUnavailableError):
-                embedder.embed(chunks)
+    def test_missing_model_is_not_retried(self):
+        embedder, client = _embedder_with_fake_client()
+        client.embed.side_effect = ollama.ResponseError("not found", 404)
+        with pytest.raises(ServiceUnavailableError):
+            embedder.embed_query("x")
+        assert client.embed.call_count == 1
 
     def test_unexpected_error_propagates(self):
-        """Non-connection errors should propagate for the caller to handle."""
-        chunks = [_make_chunk(0)]
+        """Programming errors must not be disguised as an outage."""
+        embedder, client = _embedder_with_fake_client()
+        client.embed.side_effect = ValueError("bad input")
 
-        mock_client = MagicMock()
-        mock_client.embeddings.side_effect = ValueError("Model not found")
-
-        with patch("app.rag.embedder.ollama.Client", return_value=mock_client):
-            embedder = _make_embedder()
-            with pytest.raises(ValueError, match="Model not found"):
-                embedder.embed(chunks)
+        with pytest.raises(ValueError, match="bad input"):
+            embedder.embed([_make_chunk(0)])

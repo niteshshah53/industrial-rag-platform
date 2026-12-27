@@ -14,6 +14,7 @@ from functools import cached_property
 from qdrant_client.models import SparseVector
 
 from app.core.logging import get_logger
+from app.core.models import DocumentChunk
 
 logger = get_logger(__name__)
 
@@ -47,11 +48,18 @@ class SparseEmbedder:
             List of SparseVector objects with indices and float32 weights.
         """
         results = list(self._model.embed(texts, batch_size=32))
-        return [
-            SparseVector(indices=e.indices.tolist(), values=e.values.tolist())
-            for e in results
-        ]
+        return [SparseVector(indices=e.indices.tolist(), values=e.values.tolist()) for e in results]
+
+    def embed_chunks(self, chunks: list[DocumentChunk]) -> list[SparseVector]:
+        """Embed chunks (with their document title) into sparse vectors, in input order."""
+        return self.embed_texts([chunk.embedding_text for chunk in chunks])
 
     def embed_query(self, text: str) -> SparseVector:
-        """Embed a single query string into a sparse BM25 vector."""
-        return self.embed_texts([text])[0]
+        """
+        Embed a question into a sparse BM25 query vector.
+
+        BM25 weights queries differently from documents: query terms get weight 1,
+        and Qdrant applies the inverse document frequency at search time.
+        """
+        result = next(iter(self._model.query_embed(text)))
+        return SparseVector(indices=result.indices.tolist(), values=result.values.tolist())

@@ -8,22 +8,17 @@ Structure:
   lifespan()      — handles startup and shutdown side effects
   app             — module-level instance used by uvicorn
 
-Startup sequence (managed by lifespan):
-  1. Configure logging
-  2. Log startup event
-  3. Phase 1+: initialise Qdrant collection
-  4. Phase 3+: compile LangGraph RAG graph
-
 To run locally (outside Docker):
     uvicorn app.main:app --reload --port 8000
 """
 
 import os
+import re
 import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -31,8 +26,17 @@ from app.api.v1.routers import chat, collections, documents, system
 from app.core.config import get_settings
 from app.core.exceptions import AppError
 from app.core.logging import configure_logging, get_logger
+from app.core.security import require_api_key
+from app.db.document_repository import DocumentRepository
+from app.services.container import build_services
 
 logger = get_logger(__name__)
+
+__version__ = "1.0.0"
+
+# Client-supplied request IDs are written to logs and echoed in a header, so
+# accept only short, harmless values.
+_REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,128}")
 
 
 # ── Lifespan ──────────────────────────────────────────────────────────────────
@@ -41,16 +45,9 @@ logger = get_logger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """
-    Manage application startup and shutdown.
+    Build shared services at startup and release them at shutdown.
 
-    Resources that should be initialised once and shared across all requests
-    (database clients, compiled graphs) are created here and attached to
-    app.state so they can be accessed via request.app.state in dependencies.
-
-    Startup tasks added per phase:
-      Phase 0: configure logging
-      Phase 1: initialise Qdrant collection, create SQLite tables
-      Phase 3: compile and store LangGraph RAG graph
+    Everything created here lives on app.state for the lifetime of the process.
     """
     # Resolve settings via DI overrides so tests can inject test settings.
     # app.dependency_overrides[get_settings] is set in conftest.py for tests.
@@ -68,77 +65,23 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         },
     )
 
-    # ── Phase 1: ensure upload directory exists ───────────────────────────────
     os.makedirs(settings.upload_dir, exist_ok=True)
-
-    # ── Phase 1: SQLite document registry setup ───────────────────────────────
-    from app.db.document_repository import DocumentRepository
-
-    db_path = os.path.join(settings.upload_dir, "documents.db")
-    doc_repo = DocumentRepository(db_path=db_path)
+    doc_repo = DocumentRepository(db_path=os.path.join(settings.upload_dir, "documents.db"))
     doc_repo.create_tables()
+    interrupted = doc_repo.fail_interrupted()
+    if interrupted:
+        logger.warning("Marked interrupted ingestions as failed", extra={"count": interrupted})
+    app.state.doc_repo = doc_repo
 
-    # ── Phase 1 + 3: Qdrant, embedder, LLM client, and RAG graph ─────────────
-    # Only attempt live service connections when not in test mode.
-    # Unit tests override get_query_service entirely and never touch app.state.
-    if settings.app_env != "test":
-        import ollama
-
-        from app.agents.rag_graph import build_rag_graph
-        from app.db.qdrant_client import get_qdrant_client
-        from app.db.qdrant_repository import QdrantRepository
-        from app.rag.embedder import OllamaEmbedder
-        from app.rag.sparse_embedder import SparseEmbedder
-
-        qdrant_client = get_qdrant_client(settings)
-        qdrant_repo = QdrantRepository(
-            client=qdrant_client,
-            collection_name=settings.qdrant_collection_name,
-            vector_size=settings.embedding_dimensions,
-        )
-        qdrant_repo.ensure_collection_exists()
-        logger.info(
-            "Qdrant collection ready",
-            extra={"collection": settings.qdrant_collection_name},
-        )
-
-        embedder = OllamaEmbedder(
-            base_url=settings.ollama_base_url,
-            model=settings.embedding_model,
-        )
-        # SparseEmbedder uses lazy initialization — the BM25 model is downloaded
-        # on first embed call, not at startup, to keep startup time fast.
-        sparse_embedder = SparseEmbedder(model_name=settings.sparse_embedding_model)
-        llm_client = ollama.Client(host=settings.ollama_base_url)
-
-        app.state.rag_graph = build_rag_graph(
-            embedder=embedder,
-            qdrant_repo=qdrant_repo,
-            llm_client=llm_client,
-            settings=settings,
-            sparse_embedder=sparse_embedder,
-        )
-        # Store deps so QueryService and IngestionService can access them.
-        app.state.embedder = embedder
-        app.state.sparse_embedder = sparse_embedder
-        app.state.qdrant_repo = qdrant_repo
-        app.state.ollama_base_url = settings.ollama_base_url
-        app.state.llm_model = settings.llm_model
-        app.state.max_context_chars = settings.max_context_chars
-
-        logger.info(
-            "RAG graph compiled",
-            extra={
-                "llm_model": settings.llm_model,
-                "embedding_model": settings.embedding_model,
-                "sparse_embedding_model": settings.sparse_embedding_model,
-                "max_context_chars": settings.max_context_chars,
-            },
-        )
+    # Tests supply their own services, so nothing here needs Qdrant or Ollama.
+    app.state.services = None if settings.app_env == "test" else build_services(settings, doc_repo)
 
     yield  # Application is running; handle requests
 
     logger.info("Shutting down Industrial RAG Platform")
+    if app.state.services is not None:
+        app.state.services.qdrant_client.close()
+    doc_repo.close()
 
 
 # ── Application Factory ───────────────────────────────────────────────────────
@@ -157,10 +100,10 @@ def create_app() -> FastAPI:
         title="Industrial Document Intelligence Platform",
         description=(
             "Semantic search and retrieval-augmented generation over "
-            "industrial technical documents. Upload PDFs, ask questions, "
+            "industrial technical documents. Upload PDF, DOCX or TXT files, ask questions, "
             "receive grounded answers with source citations."
         ),
-        version="0.1.0",
+        version=__version__,
         lifespan=lifespan,
         # OpenAPI / Swagger UI
         docs_url="/docs",
@@ -170,13 +113,11 @@ def create_app() -> FastAPI:
 
     # ── Middleware ────────────────────────────────────────────────────────────
 
-    # CORS — permissive for local development; restrict origins in production.
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"] if not settings.is_production else [],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_origins=settings.cors_origins,
+        allow_methods=["GET", "POST", "DELETE"],
+        allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Request-ID"],
         expose_headers=["X-Request-ID"],
     )
 
@@ -185,7 +126,8 @@ def create_app() -> FastAPI:
     # is echoed back in the X-Request-ID response header.
     @app.middleware("http")
     async def request_id_middleware(request: Request, call_next):
-        request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+        supplied = request.headers.get("X-Request-ID", "")
+        request_id = supplied if _REQUEST_ID_PATTERN.fullmatch(supplied) else str(uuid.uuid4())
         request.state.request_id = request_id
         response = await call_next(request)
         response.headers["X-Request-ID"] = request_id
@@ -250,10 +192,11 @@ def create_app() -> FastAPI:
 
     # ── Routers ───────────────────────────────────────────────────────────────
 
+    # Health probes stay open so orchestrators can call them without a key.
     app.include_router(system.router, prefix="/v1")
-    app.include_router(documents.router, prefix="/v1")
-    app.include_router(collections.router, prefix="/v1")
-    app.include_router(chat.router, prefix="/v1")
+    app.include_router(system.prometheus_router)
+    for router in (documents.router, collections.router, chat.router):
+        app.include_router(router, prefix="/v1", dependencies=[Depends(require_api_key)])
 
     return app
 

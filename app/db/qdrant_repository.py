@@ -21,14 +21,22 @@ Design decisions:
     RRF fusion scores are relative ranks, not cosine similarity values.
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Literal
+
+import grpc
 from qdrant_client import QdrantClient
+from qdrant_client.http.exceptions import ResponseHandlingException
 from qdrant_client.models import (
     Distance,
     FieldCondition,
     Filter,
     Fusion,
     FusionQuery,
+    MatchAny,
     MatchValue,
+    Modifier,
     PayloadSchemaType,
     PointStruct,
     Prefetch,
@@ -44,6 +52,21 @@ from app.core.models import ChunkPayload, DocumentChunk, RetrievedChunk
 logger = get_logger(__name__)
 
 _SPARSE_VECTOR_NAME = "text-sparse"
+
+_UNAVAILABLE_GRPC_CODES = (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED)
+
+
+@contextmanager
+def _map_connection_errors() -> Iterator[None]:
+    """Turn "Qdrant cannot be reached" into a 503; let real bugs surface as 500."""
+    try:
+        yield
+    except ResponseHandlingException as exc:
+        raise ServiceUnavailableError("qdrant") from exc
+    except grpc.RpcError as exc:
+        if getattr(exc, "code", lambda: None)() in _UNAVAILABLE_GRPC_CODES:
+            raise ServiceUnavailableError("qdrant") from exc
+        raise
 
 
 class QdrantRepository:
@@ -95,7 +118,7 @@ class QdrantRepository:
         except (CollectionDimensionMismatchError, ServiceUnavailableError):
             raise
         except Exception as exc:
-            raise ServiceUnavailableError("qdrant", detail=str(exc)) from exc
+            raise ServiceUnavailableError("qdrant") from exc
 
     def upsert_chunks(
         self,
@@ -155,7 +178,8 @@ class QdrantRepository:
                 for chunk, vector in zip(chunks, vectors, strict=True)
             ]
 
-        self._client.upsert(collection_name=self._collection_name, points=points)
+        with _map_connection_errors():
+            self._client.upsert(collection_name=self._collection_name, points=points, wait=True)
 
         logger.debug(
             "Chunks upserted to Qdrant",
@@ -181,21 +205,26 @@ class QdrantRepository:
             vector: Query embedding produced by the embedding model.
             top_k: Maximum number of results to return.
             score_threshold: Minimum cosine similarity for inclusion (server-side).
-            document_id_filter: If set, restrict search to chunks from this document.
+            document_id_filter: Restrict the search to one document or several.
+                None searches everything; an empty list matches nothing.
 
         Returns:
             List of RetrievedChunk objects sorted by score descending.
         """
-        response = self._client.query_points(
-            collection_name=self._collection_name,
-            query=vector,
-            query_filter=self._build_filter(document_id_filter),
-            limit=top_k,
-            score_threshold=score_threshold,
-            with_payload=True,
-        )
+        if document_id_filter == []:
+            return []
 
-        chunks = self._points_to_chunks(response.points)
+        with _map_connection_errors():
+            response = self._client.query_points(
+                collection_name=self._collection_name,
+                query=vector,
+                query_filter=self._build_filter(document_id_filter),
+                limit=top_k,
+                score_threshold=score_threshold,
+                with_payload=True,
+            )
+
+        chunks = self._points_to_chunks(response.points, score_type="cosine")
 
         logger.debug(
             "Qdrant dense search complete",
@@ -236,11 +265,15 @@ class QdrantRepository:
             sparse_vector: BM25 query vector from SparseEmbedder.
             top_k: Final number of results after RRF fusion.
             score_threshold: Applied to dense prefetch only.
-            document_id_filter: If set, restrict search to chunks from this document.
+            document_id_filter: Restrict the search to one document or several.
+                None searches everything; an empty list matches nothing.
 
         Returns:
             List of RetrievedChunk objects sorted by RRF score descending.
         """
+        if document_id_filter == []:
+            return []
+
         doc_filter = self._build_filter(document_id_filter)
 
         try:
@@ -265,7 +298,7 @@ class QdrantRepository:
                 limit=top_k,
                 with_payload=True,
             )
-            chunks = self._points_to_chunks(response.points)
+            chunks = self._points_to_chunks(response.points, score_type="rrf")
         except Exception as exc:
             if "Not existing vector name" in str(exc) or "text-sparse" in str(exc):
                 logger.warning(
@@ -278,7 +311,8 @@ class QdrantRepository:
                     score_threshold=score_threshold,
                     document_id_filter=document_id_filter,  # str | list[str] | None
                 )
-            raise
+            with _map_connection_errors():
+                raise
 
         logger.debug(
             "Qdrant hybrid search complete",
@@ -299,17 +333,12 @@ class QdrantRepository:
         Args:
             document_id: The document UUID whose vectors should be removed.
         """
-        self._client.delete(
-            collection_name=self._collection_name,
-            points_selector=Filter(
-                must=[
-                    FieldCondition(
-                        key="document_id",
-                        match=MatchValue(value=document_id),
-                    )
-                ]
-            ),
-        )
+        with _map_connection_errors():
+            self._client.delete(
+                collection_name=self._collection_name,
+                points_selector=self._build_filter(document_id),
+                wait=True,
+            )
 
         logger.debug(
             "Document vectors deleted from Qdrant",
@@ -320,31 +349,25 @@ class QdrantRepository:
 
     def _build_filter(self, document_id_filter: str | list[str] | None) -> Filter | None:
         """Return a Qdrant keyword filter for one or more document_ids, or None."""
-        if not document_id_filter:
+        if document_id_filter is None:
             return None
-        if isinstance(document_id_filter, str):
-            return Filter(
-                must=[FieldCondition(key="document_id", match=MatchValue(value=document_id_filter))]
-            )
-        if len(document_id_filter) == 1:
-            return Filter(
-                must=[FieldCondition(key="document_id", match=MatchValue(value=document_id_filter[0]))]
-            )
-        # OR filter across all member documents in a collection.
-        return Filter(
-            should=[
-                FieldCondition(key="document_id", match=MatchValue(value=did))
-                for did in document_id_filter
-            ]
+        match = (
+            MatchValue(value=document_id_filter)
+            if isinstance(document_id_filter, str)
+            else MatchAny(any=document_id_filter)
         )
+        return Filter(must=[FieldCondition(key="document_id", match=match)])
 
-    def _points_to_chunks(self, points) -> list[RetrievedChunk]:
+    def _points_to_chunks(
+        self, points, score_type: Literal["cosine", "rrf"]
+    ) -> list[RetrievedChunk]:
         """Convert a list of Qdrant ScoredPoint objects to RetrievedChunk models."""
         return [
             RetrievedChunk(
                 chunk_id=r.payload["chunk_id"],
                 text=r.payload["text"],
                 score=r.score,
+                score_type=score_type,
                 document_id=r.payload["document_id"],
                 filename=r.payload["filename"],
                 page_number=r.payload["page_number"],
@@ -361,9 +384,7 @@ class QdrantRepository:
                 size=self._vector_size,
                 distance=Distance.COSINE,
             ),
-            sparse_vectors_config={
-                _SPARSE_VECTOR_NAME: SparseVectorParams()
-            },
+            sparse_vectors_config={_SPARSE_VECTOR_NAME: SparseVectorParams(modifier=Modifier.IDF)},
         )
         # Index document_id as KEYWORD for O(1) filtered deletes and searches.
         self._client.create_payload_index(
@@ -393,6 +414,13 @@ class QdrantRepository:
         info = self._client.get_collection(self._collection_name)
         existing_sparse = info.config.params.sparse_vectors or {}
         if _SPARSE_VECTOR_NAME in existing_sparse:
+            if existing_sparse[_SPARSE_VECTOR_NAME].modifier != Modifier.IDF:
+                logger.warning(
+                    "Collection was created without IDF weighting, so keyword search "
+                    "treats common and rare words alike. Recreate the collection and "
+                    "re-upload documents to improve hybrid search.",
+                    extra={"collection": self._collection_name},
+                )
             logger.debug(
                 "Sparse vector field present",
                 extra={"collection": self._collection_name, "field": _SPARSE_VECTOR_NAME},

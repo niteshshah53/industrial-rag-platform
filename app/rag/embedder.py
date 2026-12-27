@@ -7,14 +7,13 @@ Responsibilities:
   - Raise ServiceUnavailableError if Ollama is unreachable
 
 Design decisions:
-  - Batched requests: Ollama processes one text at a time in its Python SDK,
-    so we iterate the batch and collect results. The batch_size setting limits
-    memory use and allows progress logging on large documents.
+  - Batched requests: each batch is one HTTP call to Ollama's /api/embed, so a
+    large document needs far fewer round trips than one call per chunk.
   - Synchronous Ollama client: the ollama library is sync-only. Callers
     must invoke this in run_in_executor (which IngestionService does).
-  - No retry logic here — transient failures surface to IngestionService,
-    which marks the document FAILED and logs the error. Retries belong at
-    a higher orchestration level.
+  - Failed requests are retried briefly. Ollama restarts its model process
+    after a crash, and without a retry one such hiccup would fail a whole
+    document. A missing model is not retried, because waiting will not help.
 
 Usage:
     embedder = OllamaEmbedder(base_url="http://localhost:11434",
@@ -24,6 +23,9 @@ Usage:
     # pairs: list of (DocumentChunk, list[float])
 """
 
+import time
+
+import httpx
 import ollama
 
 from app.core.exceptions import ServiceUnavailableError
@@ -31,6 +33,8 @@ from app.core.logging import get_logger
 from app.core.models import DocumentChunk
 
 logger = get_logger(__name__)
+
+_RETRY_DELAYS_SECONDS = (1.0, 3.0)
 
 
 class OllamaEmbedder:
@@ -40,14 +44,17 @@ class OllamaEmbedder:
     Args:
         base_url: Base URL of the Ollama HTTP server.
         model: Name of the embedding model (e.g. "nomic-embed-text").
-        batch_size: Number of chunks to embed per batch for progress logging.
+        batch_size: Number of chunks sent to Ollama per request.
+        timeout: Seconds to wait for one request.
     """
 
-    def __init__(self, base_url: str, model: str, batch_size: int = 32) -> None:
+    def __init__(
+        self, base_url: str, model: str, batch_size: int = 32, timeout: float = 120.0
+    ) -> None:
         self._model = model
         self._batch_size = batch_size
         # The ollama library uses the OLLAMA_HOST env var or accepts a host kwarg.
-        self._client = ollama.Client(host=base_url)
+        self._client = ollama.Client(host=base_url, timeout=timeout)
 
     def embed(self, chunks: list[DocumentChunk]) -> list[tuple[DocumentChunk, list[float]]]:
         """
@@ -82,9 +89,8 @@ class OllamaEmbedder:
                 },
             )
 
-            for chunk in batch:
-                vector = self._embed_one(chunk.text)
-                results.append((chunk, vector))
+            vectors = self._embed_texts([chunk.embedding_text for chunk in batch])
+            results.extend(zip(batch, vectors, strict=True))
 
         logger.debug(
             "Embedding complete",
@@ -97,10 +103,6 @@ class OllamaEmbedder:
         """
         Embed a single query string (e.g. a user question).
 
-        This is a thin public wrapper around _embed_one for use by the
-        retrieval path. Unlike embed(), it does not batch — a query is always
-        a single text.
-
         Args:
             text: The question or search string to embed.
 
@@ -110,21 +112,30 @@ class OllamaEmbedder:
         Raises:
             ServiceUnavailableError: If the Ollama server is unreachable.
         """
-        return self._embed_one(text)
+        return self._embed_texts([text])[0]
 
-    def _embed_one(self, text: str) -> list[float]:
+    def _embed_texts(self, texts: list[str]) -> list[list[float]]:
         """
-        Embed a single text string.
+        Embed several texts in one request.
 
         Raises:
-            ServiceUnavailableError: If the Ollama server is unreachable.
+            ServiceUnavailableError: If the Ollama server is unreachable, times
+                out, or has not finished downloading the model.
         """
-        try:
-            response = self._client.embeddings(model=self._model, prompt=text)
-            return response["embedding"]
-        except Exception as exc:
-            error_str = str(exc).lower()
-            if any(kw in error_str for kw in ("connection", "refused", "timeout", "unreachable")):
-                raise ServiceUnavailableError("ollama", detail=str(exc)) from exc
-            # Re-raise unexpected errors so IngestionService can mark the doc FAILED.
-            raise
+        for delay in (*_RETRY_DELAYS_SECONDS, None):
+            try:
+                response = self._client.embed(model=self._model, input=texts)
+                return [list(vector) for vector in response["embeddings"]]
+            except (ConnectionError, httpx.TransportError, ollama.ResponseError) as exc:
+                model_missing = getattr(exc, "status_code", None) == 404
+                logger.warning(
+                    "Embedding request failed",
+                    extra={
+                        "error": str(exc)[:300],
+                        "will_retry": bool(delay and not model_missing),
+                    },
+                )
+                if delay is None or model_missing:
+                    raise ServiceUnavailableError("ollama") from exc
+                time.sleep(delay)
+        raise AssertionError("unreachable")

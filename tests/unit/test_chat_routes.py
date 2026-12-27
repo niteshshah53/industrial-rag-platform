@@ -222,8 +222,9 @@ class TestQueryRequestValidation:
 
         call_args = mock_svc.query.call_args
         request_arg = call_args.args[0]
-        assert request_arg.top_k == 5
-        assert request_arg.score_threshold == 0.6
+        # None means "use the server setting"; QueryService fills it in.
+        assert request_arg.top_k is None
+        assert request_arg.score_threshold is None
         assert request_arg.document_id is None
 
     def test_custom_parameters_forwarded(self, client: TestClient):

@@ -10,8 +10,8 @@ Design decisions:
     The budget is configured via max_context_chars (settings.max_context_chars).
     At ~4 chars/token, 8192 chars ≈ 2048 tokens, well within llama3.2:3b's
     context window.
-  - Sort descending before budget enforcement: highest-score chunks are
-    always included first. Lower-score chunks are dropped when budget is full.
+  - The retriever's order is kept: the best chunks come first, and the last
+    ones are dropped when the budget is full.
   - Per-chunk source headers in the context string ([Source: filename, Page N])
     give the LLM anchoring information that improves citation accuracy.
   - Synchronous, pure function: no external calls, fully testable.
@@ -37,17 +37,17 @@ def assemble_context(
     max_chars: int,
 ) -> tuple[str, list[RetrievedChunk]]:
     """
-    Sort retrieved chunks by score, apply char budget, and format as a context string.
+    Apply the character budget and format the chunks as a context string.
 
     Args:
-        chunks: Retrieved chunks from Qdrant, in any order.
+        chunks: Retrieved chunks, best first.
         max_chars: Maximum total character count for the assembled context string.
 
     Returns:
         Tuple of (context_string, included_chunks):
           - context_string: Formatted string ready for LLM prompt injection.
           - included_chunks: The subset of chunks whose text is in context_string,
-                             sorted by score descending. Used for citation building.
+                             in the same order. Used for citation building.
 
     Notes:
         - Empty chunks list returns ("", []).
@@ -58,14 +58,11 @@ def assemble_context(
     if not chunks:
         return "", []
 
-    # Sort highest-score first so we keep the most relevant chunks.
-    sorted_chunks = sorted(chunks, key=lambda c: c.score, reverse=True)
-
     included: list[RetrievedChunk] = []
     parts: list[str] = []
     char_count = 0
 
-    for chunk in sorted_chunks:
+    for chunk in chunks:
         header = _SOURCE_HEADER_TEMPLATE.format(
             filename=chunk.filename,
             page_number=chunk.page_number,

@@ -4,7 +4,8 @@ System router — health probes and runtime metrics.
 Endpoints:
   GET /v1/health/live   — liveness probe (always 200 if process is running)
   GET /v1/health/ready  — readiness probe (200 if all dependencies reachable)
-  GET /v1/metrics       — runtime counters
+  GET /v1/metrics       — JSON usage summary
+  GET /metrics          — Prometheus metrics
 
 Design:
   Liveness and readiness are intentionally separate probes following the
@@ -17,14 +18,24 @@ Design:
   Keep them separate.
 """
 
+import asyncio
+from typing import Annotated
+
 import httpx
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
-from app.core.config import get_settings
+from app.api.dependencies import get_document_repository
+from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
+from app.core.metrics import query_stats
+from app.core.models import DocumentStatus
+from app.core.security import require_api_key
+from app.db.document_repository import DocumentRepository
 
-router = APIRouter(tags=["system"])
+router = APIRouter(tags=["System"])
+prometheus_router = APIRouter(tags=["System"])
 logger = get_logger(__name__)
 
 
@@ -57,78 +68,83 @@ async def liveness() -> dict:
         "Use as a Kubernetes readiness probe."
     ),
 )
-async def readiness() -> JSONResponse:
+async def readiness(settings: Annotated[Settings, Depends(get_settings)]) -> JSONResponse:
     """
     Readiness probe endpoint.
 
     Checks:
-      - Ollama API is reachable (GET /api/tags)
-      - Qdrant REST API is reachable (GET /healthz)
+      - Ollama is reachable, and both configured models are downloaded
+      - Qdrant is reachable
 
-    Returns 200 with status="ready" if all checks pass.
-    Returns 503 with status="degraded" if any check fails.
-    The failing service(s) are identified in the response body.
+    Returns 200 with status="ready" if all checks pass, otherwise 503 with
+    status="degraded". The response shows which check failed.
     """
-    settings = get_settings()
-    service_checks: dict[str, bool] = {}
-
-    # ── Check Ollama ──────────────────────────────────────────────────────────
-    try:
-        async with httpx.AsyncClient(timeout=3.0) as client:
-            response = await client.get(f"{settings.ollama_base_url}/api/tags")
-            service_checks["ollama"] = response.status_code == 200
-    except Exception as exc:
-        logger.warning("Ollama health check failed", extra={"error": str(exc)})
-        service_checks["ollama"] = False
-
-    # ── Check Qdrant ──────────────────────────────────────────────────────────
-    try:
-        async with httpx.AsyncClient(timeout=3.0) as client:
-            response = await client.get(f"{settings.qdrant_url}/healthz")
-            service_checks["qdrant"] = response.status_code == 200
-    except Exception as exc:
-        logger.warning("Qdrant health check failed", extra={"error": str(exc)})
-        service_checks["qdrant"] = False
-
-    all_healthy = all(service_checks.values())
-    http_status = 200 if all_healthy else 503
-
-    body = {
-        "status": "ready" if all_healthy else "degraded",
-        "services": service_checks,
-    }
-
-    if not all_healthy:
-        failed = [name for name, ok in service_checks.items() if not ok]
+    async with httpx.AsyncClient(timeout=3.0) as client:
+        (ollama_ok, models_ok), qdrant_ok = await asyncio.gather(
+            _check_ollama(client, settings), _check_qdrant(client, settings)
+        )
+    checks = {"ollama": ollama_ok, "models": models_ok, "qdrant": qdrant_ok}
+    ready = all(checks.values())
+    if not ready:
+        failed = [name for name, ok in checks.items() if not ok]
         logger.warning("Readiness check failed", extra={"failed_services": failed})
 
-    return JSONResponse(status_code=http_status, content=body)
+    return JSONResponse(
+        status_code=200 if ready else 503,
+        content={"status": "ready" if ready else "degraded", "services": checks},
+    )
+
+
+async def _check_ollama(client: httpx.AsyncClient, settings: Settings) -> tuple[bool, bool]:
+    """Return (server reachable, both models downloaded)."""
+    try:
+        response = await client.get(f"{settings.ollama_base_url}/api/tags")
+        response.raise_for_status()
+        # Ollama lists "nomic-embed-text" as "nomic-embed-text:latest".
+        installed = {m["name"].removesuffix(":latest") for m in response.json().get("models", [])}
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("Ollama health check failed", extra={"error": str(exc)})
+        return False, False
+    needed = {m.removesuffix(":latest") for m in (settings.llm_model, settings.embedding_model)}
+    return True, needed <= installed
+
+
+async def _check_qdrant(client: httpx.AsyncClient, settings: Settings) -> bool:
+    try:
+        response = await client.get(f"{settings.qdrant_url}/healthz")
+    except httpx.HTTPError as exc:
+        logger.warning("Qdrant health check failed", extra={"error": str(exc)})
+        return False
+    return response.status_code == 200
 
 
 @router.get(
     "/metrics",
-    summary="Runtime metrics",
-    description="Returns basic runtime counters for monitoring.",
+    summary="Usage summary",
+    description="Document counts by status, and query counts and latency since the last restart.",
+    dependencies=[Depends(require_api_key)],
 )
-async def metrics() -> dict:
-    """
-    Runtime metrics endpoint.
-
-    Returns in-process counters for documents and queries.
-    Phase 5 adds p50/p95 latency percentiles and per-status document counts.
-
-    Note: counters reset when the container restarts. For persistent metrics,
-    integrate with Prometheus (Phase 5 upgrade path).
-    """
-    # Placeholder counters — real values are wired in Phase 1 and Phase 2
-    # when DocumentRepository and QueryService exist.
+def metrics(
+    doc_repo: Annotated[DocumentRepository, Depends(get_document_repository)],
+) -> dict[str, float | int]:
+    """Return a small JSON summary. Prometheus should scrape /metrics instead."""
+    counts = doc_repo.count_by_status()
     return {
-        "documents_total": 0,
-        "documents_pending": 0,
-        "documents_processing": 0,
-        "documents_ready": 0,
-        "documents_failed": 0,
-        "queries_total": 0,
-        "queries_avg_latency_ms": 0.0,
-        "queries_p95_latency_ms": 0.0,
+        "documents_total": sum(counts.values()),
+        "documents_pending": counts[DocumentStatus.PENDING],
+        "documents_processing": counts[DocumentStatus.PROCESSING],
+        "documents_ready": counts[DocumentStatus.READY],
+        "documents_failed": counts[DocumentStatus.FAILED],
+        **query_stats.summary(),
     }
+
+
+@prometheus_router.get(
+    "/metrics",
+    summary="Prometheus metrics",
+    response_class=Response,
+    dependencies=[Depends(require_api_key)],
+)
+def prometheus_metrics() -> Response:
+    """Expose all counters and histograms in the Prometheus text format."""
+    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)

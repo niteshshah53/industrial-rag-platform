@@ -31,6 +31,9 @@ from enum import StrEnum
 class ErrorCode(StrEnum):
     """Machine-readable error codes returned in API error responses."""
 
+    # Authentication
+    UNAUTHORIZED = "UNAUTHORIZED"
+
     # Document management
     DOCUMENT_NOT_FOUND = "DOCUMENT_NOT_FOUND"
     DOCUMENT_ALREADY_EXISTS = "DOCUMENT_ALREADY_EXISTS"
@@ -84,6 +87,17 @@ class AppError(Exception):
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(code={self.code}, status={self.status_code})"
+
+
+class AuthenticationError(AppError):
+    """Raised when a request has a missing or wrong API key."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            message="Missing or invalid API key.",
+            code=ErrorCode.UNAUTHORIZED,
+            status_code=401,
+        )
 
 
 # ── Document Exceptions ───────────────────────────────────────────────────────
@@ -149,11 +163,11 @@ class FileTooLargeError(AppError):
     def __init__(self, filename: str, size_mb: float, max_mb: int) -> None:
         super().__init__(
             message=(
-                f"File '{filename}' is {size_mb:.1f} MB, which exceeds "
+                f"File '{filename}' is {size_mb:.1f} MB or larger, which exceeds "
                 f"the maximum allowed size of {max_mb} MB."
             ),
             code=ErrorCode.FILE_TOO_LARGE,
-            status_code=422,
+            status_code=413,
         )
         self.filename = filename
         self.size_mb = size_mb
