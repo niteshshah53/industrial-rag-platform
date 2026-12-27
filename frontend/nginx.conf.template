@@ -1,0 +1,58 @@
+# The nginx image fills in ${API_KEY} when the container starts. The key is added
+# here so it never reaches the browser. This also means that anyone who can open
+# this site can use the API, so restrict access to the site itself (VPN, SSO proxy).
+
+# Per visitor: model answers are expensive, everything else is cheap.
+limit_req_zone $binary_remote_addr zone=chat:10m rate=20r/m;
+limit_req_zone $binary_remote_addr zone=api:10m rate=20r/s;
+limit_req_status 429;
+
+server {
+    listen 80;
+    server_name _;
+    server_tokens off;
+    root /usr/share/nginx/html;
+
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-Frame-Options DENY always;
+    add_header Referrer-Policy no-referrer always;
+    add_header Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" always;
+
+    # Matches MAX_UPLOAD_SIZE_MB (50) plus room for the multipart envelope.
+    client_max_body_size 51m;
+
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-API-Key "${API_KEY}";
+    proxy_read_timeout 300s;
+
+    location /api/v1/chat/ {
+        limit_req zone=chat burst=5 nodelay;
+        proxy_buffering off;  # forward streamed tokens immediately
+        proxy_pass http://app:8000/v1/chat/;
+    }
+
+    location /api/v1/ {
+        limit_req zone=api burst=40 nodelay;
+        proxy_pass http://app:8000/v1/;
+    }
+
+    # Anything else, such as Prometheus /metrics, stays internal.
+    location /api/ {
+        return 404;
+    }
+
+    # File names contain a content hash, so they can be cached forever.
+    location /assets/ {
+        expires 1y;
+        try_files $uri =404;
+    }
+
+    location / {
+        try_files $uri /index.html;
+    }
+}

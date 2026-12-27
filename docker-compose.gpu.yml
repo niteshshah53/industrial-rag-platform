@@ -1,0 +1,11 @@
+# Optional NVIDIA GPU support for Ollama. Add it to either compose file:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
