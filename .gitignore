@@ -68,11 +68,11 @@ Thumbs.db
 # ── Project-specific ──────────────────────────────────────────────────────────
 uploads/*
 !uploads/.gitkeep
-test_uploads/
 
 # Evaluation results (keep baseline, ignore run results)
 evaluation/results/*
-!evaluation/results/.gitkeep
+!evaluation/results/retrieval.json
+!evaluation/results/answers.json
 
 # ── Docker ────────────────────────────────────────────────────────────────────
 .docker/

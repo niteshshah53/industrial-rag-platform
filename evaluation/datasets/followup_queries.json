@@ -1,0 +1,155 @@
+{
+  "description": "Second questions of a conversation. They only make sense together with the first one. {model} becomes each product name; page is the manual page that answers the follow-up. required_facts holds for HY-850, the demo manual; see industrial_qa.json for the format.",
+  "queries": [
+    {
+      "first": "What is the torque for the filter housing bolts of the {model}?",
+      "follow_up": "And how often do I have to inspect the filter?",
+      "page": 6,
+      "required_facts": [
+        [
+          "500"
+        ]
+      ]
+    },
+    {
+      "first": "What oil does the {model} need?",
+      "follow_up": "How often should it be replaced?",
+      "page": 4,
+      "required_facts": [
+        [
+          "2000",
+          "2,000"
+        ]
+      ]
+    },
+    {
+      "first": "What oil does the {model} need?",
+      "follow_up": "How much of it do I need?",
+      "page": 4,
+      "required_facts": [
+        [
+          "120"
+        ]
+      ]
+    },
+    {
+      "first": "What pressure is the relief valve of the {model} set to?",
+      "follow_up": "When does it have to be replaced?",
+      "page": 5,
+      "required_facts": [
+        [
+          "5000",
+          "5,000"
+        ]
+      ]
+    },
+    {
+      "first": "What pressure is the relief valve of the {model} set to?",
+      "follow_up": "What happens if I change that setting?",
+      "page": 5,
+      "required_facts": [
+        [
+          "warranty"
+        ]
+      ]
+    },
+    {
+      "first": "What is the maximum operating temperature of the {model}?",
+      "follow_up": "What could be the reason if it gets hotter than that?",
+      "page": 8,
+      "required_facts": [
+        [
+          "cooler"
+        ]
+      ]
+    },
+    {
+      "first": "What is the maximum operating temperature of the {model}?",
+      "follow_up": "And the minimum?",
+      "page": 3,
+      "required_facts": [
+        [
+          "10"
+        ]
+      ]
+    },
+    {
+      "first": "How often should the hoses of the {model} be inspected?",
+      "follow_up": "Can I repair a damaged one?",
+      "page": 9,
+      "required_facts": [
+        [
+          "do not",
+          "not attempt",
+          "should not",
+          "cannot",
+          "replace"
+        ]
+      ]
+    },
+    {
+      "first": "How often should the hoses of the {model} be inspected?",
+      "follow_up": "What about the actuator seals?",
+      "page": 7,
+      "required_facts": [
+        [
+          "1000",
+          "1,000"
+        ]
+      ]
+    },
+    {
+      "first": "How long is the warranty of the {model}?",
+      "follow_up": "What is not covered?",
+      "page": 13,
+      "required_facts": [
+        [
+          "incorrect",
+          "unauthori",
+          "outside",
+          "failure to follow"
+        ]
+      ]
+    },
+    {
+      "first": "How long is the warranty of the {model}?",
+      "follow_up": "Who is allowed to do the repairs?",
+      "page": 13,
+      "required_facts": [
+        [
+          "authori"
+        ]
+      ]
+    },
+    {
+      "first": "How do I start the {model} after long storage?",
+      "follow_up": "What should I check before that?",
+      "page": 12,
+      "required_facts": [
+        [
+          "hoses"
+        ]
+      ]
+    },
+    {
+      "first": "Why is the pressure of the {model} too low?",
+      "follow_up": "And what does milky fluid mean?",
+      "page": 11,
+      "required_facts": [
+        [
+          "water"
+        ]
+      ]
+    },
+    {
+      "first": "What must I do before maintenance on the {model}?",
+      "follow_up": "Which protective equipment do I need?",
+      "page": 10,
+      "required_facts": [
+        [
+          "glove"
+        ]
+      ]
+    }
+  ]
+}

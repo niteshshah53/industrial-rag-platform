@@ -15,9 +15,12 @@ Design:
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field
 
 import httpx
+
+from app.core.prompts import is_declined
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +40,7 @@ class PipelineResponse:
     has_answer: bool = field(init=False)
 
     def __post_init__(self) -> None:
-        self.has_answer = bool(self.answer) and self.answer != "No relevant documents found."
+        self.has_answer = bool(self.answer.strip()) and not is_declined(self.answer)
 
 
 class PipelineClient:
@@ -49,12 +52,14 @@ class PipelineClient:
         score_threshold: Retrieval score threshold to use for all queries.
         top_k:           Maximum chunks to retrieve per query.
         timeout:         Request timeout in seconds.
+
+    Reads the API key from RAG_API_KEY, if the server requires one.
     """
 
     def __init__(
         self,
         base_url: str = "http://localhost:8000",
-        score_threshold: float = 0.6,
+        score_threshold: float = 0.5,
         top_k: int = 5,
         timeout: float = 120.0,
     ) -> None:
@@ -62,6 +67,8 @@ class PipelineClient:
         self._score_threshold = score_threshold
         self._top_k = top_k
         self._timeout = timeout
+        api_key = os.getenv("RAG_API_KEY")
+        self._headers = {"X-API-Key": api_key} if api_key else {}
 
     def health_check(self) -> bool:
         """Return True if the API is reachable and healthy."""
@@ -71,7 +78,7 @@ class PipelineClient:
         except Exception:
             return False
 
-    def query(self, question: str) -> PipelineResponse:
+    def query(self, question: str, history: list[dict] | None = None) -> PipelineResponse:
         """
         Query the RAG pipeline and return a structured response.
 
@@ -80,6 +87,7 @@ class PipelineClient:
 
         Args:
             question: The question to ask the RAG system.
+            history: Earlier messages of the conversation.
 
         Returns:
             PipelineResponse with answer, contexts, and metadata.
@@ -93,6 +101,7 @@ class PipelineClient:
             "score_threshold": self._score_threshold,
             "top_k": self._top_k,
             "include_contexts": True,
+            "conversation_history": history or [],
         }
 
         logger.debug("Querying pipeline: %s", question[:80])
@@ -100,15 +109,23 @@ class PipelineClient:
         response = httpx.post(
             f"{self._base_url}/v1/chat/query",
             json=payload,
+            headers=self._headers,
             timeout=self._timeout,
         )
         response.raise_for_status()
         data = response.json()
 
+        # Fail loudly: a missing field would otherwise look like a bad score.
+        missing = {"answer", "contexts"} - data.keys()
+        if missing:
+            raise ValueError(f"Response has no {sorted(missing)} for question: {question[:80]}")
+        if data["contexts"] is None and not is_declined(data["answer"]):
+            raise ValueError(f"Answer without contexts for question: {question[:80]}")
+
         return PipelineResponse(
             question=question,
             answer=data["answer"],
-            contexts=data.get("contexts") or [],
+            contexts=data["contexts"] or [],
             citations=data.get("citations", []),
             retrieval_count=data.get("retrieval_count", 0),
             context_chunks_used=data.get("context_chunks_used", 0),
@@ -137,3 +154,11 @@ class PipelineClient:
                 status = "✓" if resp.has_answer else "○ (no documents)"
                 print(f"         → {status} ({resp.latency_ms:.0f}ms)")
         return responses
+
+    def ask_follow_up(self, first: str, follow_up: str) -> PipelineResponse:
+        """Ask a question, then a second one that builds on the first."""
+        history = [
+            {"role": "user", "content": first},
+            {"role": "assistant", "content": self.query(first).answer},
+        ]
+        return self.query(follow_up, history)

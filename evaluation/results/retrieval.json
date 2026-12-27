@@ -1,0 +1,112 @@
+{
+  "embedding_model": "nomic-embed-text",
+  "chunk_size_chars": 1024,
+  "results": {
+    "single": {
+      "dense": {
+        "hit@1": 0.915,
+        "hit@3": 0.949,
+        "hit@5": 0.974,
+        "mrr@10": 0.941,
+        "questions": 117,
+        "not_in_top_5": [
+          "HY-850 sight glass MIN MAX -> HY-850_maintenance_manual.pdf, page 4",
+          "HY-620 sight glass MIN MAX -> HY-620_maintenance_manual.pdf, page 4",
+          "HY-430 sight glass MIN MAX -> HY-430_maintenance_manual.pdf, page 4"
+        ]
+      },
+      "hybrid": {
+        "hit@1": 0.966,
+        "hit@3": 0.991,
+        "hit@5": 1.0,
+        "mrr@10": 0.981,
+        "questions": 117,
+        "not_in_top_5": []
+      }
+    },
+    "follow_up": {
+      "dense": {
+        "hit@1": 0.238,
+        "hit@3": 0.929,
+        "hit@5": 1.0,
+        "mrr@10": 0.592,
+        "questions": 42,
+        "not_in_top_5": []
+      },
+      "hybrid": {
+        "hit@1": 0.214,
+        "hit@3": 0.952,
+        "hit@5": 1.0,
+        "mrr@10": 0.589,
+        "questions": 42,
+        "not_in_top_5": []
+      }
+    },
+    "follow_up_alone": {
+      "dense": {
+        "hit@1": 0.238,
+        "hit@3": 0.667,
+        "hit@5": 0.738,
+        "mrr@10": 0.45,
+        "questions": 42,
+        "not_in_top_5": [
+          "How often should it be replaced? -> HY-850_maintenance_manual.pdf, page 4",
+          "What could be the reason if it gets hotter than that? -> HY-850_maintenance_manual.pdf, page 8",
+          "What is not covered? -> HY-850_maintenance_manual.pdf, page 13",
+          "Who is allowed to do the repairs? -> HY-850_maintenance_manual.pdf, page 13",
+          "How often should it be replaced? -> HY-620_maintenance_manual.pdf, page 4",
+          "What is not covered? -> HY-620_maintenance_manual.pdf, page 13",
+          "Who is allowed to do the repairs? -> HY-620_maintenance_manual.pdf, page 13",
+          "How often should it be replaced? -> HY-430_maintenance_manual.pdf, page 4",
+          "Can I repair a damaged one? -> HY-430_maintenance_manual.pdf, page 9",
+          "What is not covered? -> HY-430_maintenance_manual.pdf, page 13",
+          "Who is allowed to do the repairs? -> HY-430_maintenance_manual.pdf, page 13"
+        ]
+      },
+      "hybrid": {
+        "hit@1": 0.214,
+        "hit@3": 0.714,
+        "hit@5": 0.81,
+        "mrr@10": 0.453,
+        "questions": 42,
+        "not_in_top_5": [
+          "How often should it be replaced? -> HY-850_maintenance_manual.pdf, page 4",
+          "What could be the reason if it gets hotter than that? -> HY-850_maintenance_manual.pdf, page 8",
+          "Who is allowed to do the repairs? -> HY-850_maintenance_manual.pdf, page 13",
+          "What should I check before that? -> HY-850_maintenance_manual.pdf, page 12",
+          "How often should it be replaced? -> HY-620_maintenance_manual.pdf, page 4",
+          "Who is allowed to do the repairs? -> HY-620_maintenance_manual.pdf, page 13",
+          "How often should it be replaced? -> HY-430_maintenance_manual.pdf, page 4",
+          "Who is allowed to do the repairs? -> HY-430_maintenance_manual.pdf, page 13"
+        ]
+      }
+    },
+    "topic_change": {
+      "dense": {
+        "hit@1": 0.915,
+        "hit@3": 0.949,
+        "hit@5": 0.949,
+        "mrr@10": 0.931,
+        "questions": 117,
+        "not_in_top_5": [
+          "HY-850 sight glass MIN MAX -> HY-850_maintenance_manual.pdf, page 4",
+          "The oil in the HY-850 looks milky. What should I do? -> HY-850_maintenance_manual.pdf, page 11",
+          "HY-620 sight glass MIN MAX -> HY-620_maintenance_manual.pdf, page 4",
+          "The oil in the HY-620 looks milky. What should I do? -> HY-620_maintenance_manual.pdf, page 11",
+          "HY-430 sight glass MIN MAX -> HY-430_maintenance_manual.pdf, page 4",
+          "The oil in the HY-430 looks milky. What should I do? -> HY-430_maintenance_manual.pdf, page 11"
+        ]
+      },
+      "hybrid": {
+        "hit@1": 0.966,
+        "hit@3": 0.991,
+        "hit@5": 0.991,
+        "mrr@10": 0.976,
+        "questions": 117,
+        "not_in_top_5": [
+          "What happens to the HY-850 if it runs too cold? -> HY-850_maintenance_manual.pdf, page 3"
+        ]
+      }
+    }
+  }
+}

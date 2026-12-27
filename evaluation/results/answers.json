@@ -1,0 +1,286 @@
+{
+  "timestamp": "2026-12-27T18:51:57+00:00",
+  "config": {
+    "score_threshold": 0.5,
+    "judge_model": null
+  },
+  "answers": {
+    "in_scope_questions": 20,
+    "in_scope_answered": 20,
+    "in_scope_correct": 19,
+    "out_of_scope_questions": 3,
+    "out_of_scope_declined": 3,
+    "median_latency_ms": 332,
+    "missing_facts": [
+      "When must the filter element be replaced unconditionally?"
+    ],
+    "follow_up_questions": 14,
+    "follow_up_correct": 12,
+    "follow_up_missing_facts": [
+      "How often should it be replaced?",
+      "What should I check before that?"
+    ]
+  },
+  "ragas": null,
+  "per_question": [
+    {
+      "question": "What is the maximum operating temperature of the hydraulic system?",
+      "answer": "The maximum operating temperature of the hydraulic system must not exceed 85 degrees Celsius during normal operation.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 796
+    },
+    {
+      "question": "What is the minimum hydraulic fluid temperature required before operating at full load?",
+      "answer": "The minimum hydraulic fluid temperature required before operating at full load is 10 degrees Celsius.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 285
+    },
+    {
+      "question": "What hydraulic fluid specification is required?",
+      "answer": "ISO VG 46 hydraulic oil or an approved equivalent as specified in the parts manual.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 317
+    },
+    {
+      "question": "How often should the hydraulic fluid be replaced?",
+      "answer": "The hydraulic fluid should be replaced every 2000 operating hours or annually, whichever comes first.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 363
+    },
+    {
+      "question": "What is the factory-set pressure for the relief valve?",
+      "answer": "The factory-set pressure for the relief valve is 250 bar.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 286
+    },
+    {
+      "question": "How often should the high-pressure filter element be inspected?",
+      "answer": "The high-pressure filter element should be inspected every 500 operating hours.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 325
+    },
+    {
+      "question": "When must the filter element be replaced unconditionally?",
+      "answer": "The filter element must be replaced unconditionally when the differential pressure indicator on the filter housing shows a red indicator, indicating the element is blocked and must be replaced.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 621
+    },
+    {
+      "question": "What is the normal operating pressure range for the hydraulic system?",
+      "answer": "The normal operating pressure range for the hydraulic system is 150 to 200 bar.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 328
+    },
+    {
+      "question": "What is the capacity of the hydraulic reservoir?",
+      "answer": "The hydraulic reservoir capacity is 120 litres.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 228
+    },
+    {
+      "question": "How often should actuator seals be inspected for wear?",
+      "answer": "Actuator seals should be inspected for wear every 1000 operating hours.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 353
+    },
+    {
+      "question": "What safety precaution must be taken before performing any maintenance on the hydraulic system?",
+      "answer": "Depressurise the hydraulic system completely before performing any maintenance work.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 332
+    },
+    {
+      "question": "What personal protective equipment is required when working near high-pressure hydraulic lines?",
+      "answer": "Hydraulic-rated gloves and eye protection.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 180
+    },
+    {
+      "question": "What are the likely causes of a drop in system pressure below nominal?",
+      "answer": "A drop in system pressure below nominal (150 bar) is typically caused by a blocked high-pressure filter, a worn pump with excessive internal leakage, or a pressure relief valve malfunction.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 590
+    },
+    {
+      "question": "What causes hydraulic system overheating?",
+      "answer": "Hydraulic system overheating is typically caused by a malfunctioning oil cooler, a low oil level, or excessive system load.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 484
+    },
+    {
+      "question": "What procedure should be followed when starting the hydraulic system after long-term storage?",
+      "answer": "Circulate the oil at low pressure for at least 10 minutes before applying full load, allowing the fluid to reach operating temperature and ensuring all seals are properly seated.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 533
+    },
+    {
+      "question": "How often should the oil cooler be inspected?",
+      "answer": "The oil cooler should be inspected every 1000 operating hours.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 344
+    },
+    {
+      "question": "What is the hydraulic pump operating speed range?",
+      "answer": "The hydraulic pump operating speed range is 1450 to 1500 RPM at full load.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 325
+    },
+    {
+      "question": "How often should hydraulic hoses be inspected?",
+      "answer": "Hose Inspection Interval: Inspect all hydraulic hoses for cracks, abrasion, swelling, kinks, and connector leaks every 250 operating hours.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 547
+    },
+    {
+      "question": "What is the torque specification for filter housing bolts?",
+      "answer": "45 Nm.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 206
+    },
+    {
+      "question": "What is the warranty period for the hydraulic system?",
+      "answer": "The HY-850 hydraulic system carries a 24-month warranty from the date of commissioning.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 311
+    },
+    {
+      "question": "What is the capital of France?",
+      "answer": "No relevant documents found.",
+      "declined": true,
+      "context_chunks_used": 0,
+      "latency_ms": 12
+    },
+    {
+      "question": "How do I configure a Kubernetes cluster?",
+      "answer": "No relevant documents found.",
+      "declined": true,
+      "context_chunks_used": 0,
+      "latency_ms": 13
+    },
+    {
+      "question": "What is the current stock market index?",
+      "answer": "No relevant documents found.",
+      "declined": true,
+      "context_chunks_used": 0,
+      "latency_ms": 13
+    },
+    {
+      "question": "And how often do I have to inspect the filter?",
+      "answer": "Every 500 operating hours.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 254
+    },
+    {
+      "question": "How often should it be replaced?",
+      "answer": "Every 5000 operating hours or at the first sign of performance degradation, whichever comes first.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 391
+    },
+    {
+      "question": "How much of it do I need?",
+      "answer": "120 litres.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 202
+    },
+    {
+      "question": "When does it have to be replaced?",
+      "answer": "The pressure relief valve of the HY-850 must be replaced every 5000 operating hours or at the first sign of performance degradation, whichever comes first.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 505
+    },
+    {
+      "question": "What happens if I change that setting?",
+      "answer": "Altering the pressure relief valve setting voids the warranty and creates a safety hazard.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 360
+    },
+    {
+      "question": "What could be the reason if it gets hotter than that?",
+      "answer": "If the temperature exceeds 85 degrees Celsius, it could be due to a malfunctioning oil cooler, a low oil level, or excessive system load.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 517
+    },
+    {
+      "question": "And the minimum?",
+      "answer": "The minimum operating temperature of the HY-850 is 10 degrees Celsius.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 339
+    },
+    {
+      "question": "Can I repair a damaged one?",
+      "answer": "No, you should not attempt to repair a hose showing external damage. According to Section 8 of the manual, \"Replace any hose showing external damage; do not attempt repair.\"",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 570
+    },
+    {
+      "question": "What about the actuator seals?",
+      "answer": "The actuator seals should be inspected every 1000 operating hours for wear, cracking, and extrusion.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 468
+    },
+    {
+      "question": "What is not covered?",
+      "answer": "The warranty does not cover damage caused by incorrect fluid specification, failure to follow maintenance intervals, or operation outside the specified pressure and temperature limits.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 499
+    },
+    {
+      "question": "Who is allowed to do the repairs?",
+      "answer": "Only authorised service centres may perform warranty repairs.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 309
+    },
+    {
+      "question": "What should I check before that?",
+      "answer": "Check fluid level and temperature first.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 266
+    },
+    {
+      "question": "And what does milky fluid mean?",
+      "answer": "Milky fluid indicates water contamination.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 302
+    },
+    {
+      "question": "Which protective equipment do I need?",
+      "answer": "Wear hydraulic-rated gloves and eye protection at all times when working near high-pressure hydraulic lines.",
+      "declined": false,
+      "context_chunks_used": 5,
+      "latency_ms": 393
+    }
+  ]
+}

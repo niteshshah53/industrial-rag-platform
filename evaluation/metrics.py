@@ -1,8 +1,12 @@
 """
-RAGAS metric computation for the Industrial RAG Platform.
+Answer metrics for the Industrial RAG Platform.
 
-Sets up RAGAS with Ollama as the LLM judge (no OpenAI dependency).
-Computes Faithfulness, AnswerRelevancy, and ContextRecall.
+check_answers() needs no judge model: it compares every answer with the facts a
+correct answer must contain, so results are cheap and repeatable.
+
+The RAGAS functions add scores from a local Ollama judge (no OpenAI dependency):
+Faithfulness, AnswerRelevancy, and ContextRecall. They are only as good as the
+judge. Small models such as llama3.2:3b often fail to produce a usable verdict.
 
 RAGAS metric definitions:
   Faithfulness:     Are all claims in the answer supported by the retrieved context?
@@ -12,7 +16,7 @@ RAGAS metric definitions:
   ContextRecall:    Does the retrieved context contain the information needed
                     to answer the question? Measures retrieval quality.
 
-Target scores (from PRD):
+Target scores:
   Faithfulness    >= 0.80
   ContextRecall   >= 0.75
   AnswerRelevancy >= 0.80
@@ -22,19 +26,93 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import re
+import sys
+import types
 from datetime import UTC, datetime
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-# RAGAS metric targets from PRD
-FAITHFULNESS_TARGET = 0.80
-ANSWER_RELEVANCY_TARGET = 0.80
-CONTEXT_RECALL_TARGET = 0.75
+# RAGAS metric targets
+TARGETS = {"faithfulness": 0.80, "answer_relevancy": 0.80, "context_recall": 0.75}
+
+
+DATASETS = Path(__file__).parent / "datasets"
+DEMO_MODEL = "HY-850"  # the product in the demo manual
+
+
+def load_samples() -> list[dict]:
+    """Load the benchmark questions."""
+    return json.loads((DATASETS / "industrial_qa.json").read_text(encoding="utf-8"))["samples"]
+
+
+def load_follow_ups() -> list[dict]:
+    """Load the two-question conversations, asked about the demo manual."""
+    data = json.loads((DATASETS / "followup_queries.json").read_text(encoding="utf-8"))
+    return [q | {"first": q["first"].format(model=DEMO_MODEL)} for q in data["queries"]]
+
+
+def contains_facts(answer: str, required_facts: list[list[str]]) -> bool:
+    """Return True if the answer has one accepted spelling of every required fact."""
+
+    def mentions(text: str) -> bool:
+        # A number must stand alone: "45" is not found in "1450".
+        before = r"(?<![\d.,])" if text[0].isdigit() else ""
+        after = r"(?!\d|[.,]\d)" if text[-1].isdigit() else ""
+        return re.search(before + re.escape(text) + after, answer, re.IGNORECASE) is not None
+
+    return all(any(mentions(text) for text in spellings) for spellings in required_facts)
+
+
+def check_follow_ups(responses, follow_ups: list[dict]) -> dict:
+    """Score the second answers of the conversations."""
+    wrong = [
+        r.question
+        for r, q in zip(responses, follow_ups, strict=True)
+        if not contains_facts(r.answer, q["required_facts"])
+    ]
+    return {
+        "follow_up_questions": len(follow_ups),
+        "follow_up_correct": len(follow_ups) - len(wrong),
+        "follow_up_missing_facts": wrong,
+    }
+
+
+def check_answers(responses, samples: list[dict]) -> dict:
+    """Score answers without a judge model."""
+    pairs = list(zip(responses, samples, strict=True))
+    in_scope = [(r, s) for r, s in pairs if s["in_scope"]]
+    out_of_scope = [r for r, s in pairs if not s["in_scope"]]
+    wrong = [r.question for r, s in in_scope if not contains_facts(r.answer, s["required_facts"])]
+    latencies = sorted(r.latency_ms for r, _ in in_scope)
+    return {
+        "in_scope_questions": len(in_scope),
+        "in_scope_answered": sum(r.has_answer for r, _ in in_scope),
+        "in_scope_correct": len(in_scope) - len(wrong),
+        "out_of_scope_questions": len(out_of_scope),
+        "out_of_scope_declined": sum(not r.has_answer for r in out_of_scope),
+        "median_latency_ms": round(latencies[len(latencies) // 2]) if latencies else None,
+        "missing_facts": wrong,
+    }
+
+
+def _ensure_vertexai_compatibility() -> None:
+    """
+    Provide a module that RAGAS 0.4 imports but langchain-community has removed.
+
+    RAGAS only needs the name ChatVertexAI to exist. It is not used here.
+    """
+    module_name = "langchain_community.chat_models.vertexai"
+    if module_name not in sys.modules:
+        module = types.ModuleType(module_name)
+        module.ChatVertexAI = type("ChatVertexAI", (), {})
+        sys.modules[module_name] = module
 
 
 def build_ragas_evaluator(
-    llm_model: str = "llama3.2:3b",
+    llm_model: str = "llama3.1:8b",
     embedding_model: str = "nomic-embed-text",
     ollama_base_url: str = "http://localhost:11434",
 ):
@@ -49,6 +127,8 @@ def build_ragas_evaluator(
     Returns:
         Tuple of (evaluator_llm, evaluator_embeddings) ready for evaluate().
     """
+    _ensure_vertexai_compatibility()
+
     from langchain_ollama import ChatOllama, OllamaEmbeddings
     from ragas.embeddings import LangchainEmbeddingsWrapper
     from ragas.llms import LangchainLLMWrapper
@@ -73,9 +153,8 @@ def build_evaluation_dataset(pipeline_responses, ground_truths: list[str]):
     """
     Convert pipeline responses and ground truth strings into a RAGAS EvaluationDataset.
 
-    Only includes samples that have a non-empty answer and at least one
-    retrieved context. This filters out "No relevant documents found."
-    responses which would artificially lower Faithfulness and ContextRecall.
+    Declined questions have nothing to judge, so they are left out and named in
+    a warning. The run does not silently shrink.
 
     Args:
         pipeline_responses: List of PipelineResponse from pipeline_client.
@@ -89,9 +168,10 @@ def build_evaluation_dataset(pipeline_responses, ground_truths: list[str]):
     from ragas.dataset_schema import SingleTurnSample
 
     samples = []
+    skipped: list[str] = []
     for resp, truth in zip(pipeline_responses, ground_truths, strict=True):
         if not resp.has_answer or not resp.contexts:
-            logger.debug("Skipping sample (no answer or no contexts): %s", resp.question[:60])
+            skipped.append(resp.question[:80])
             continue
         samples.append(
             SingleTurnSample(
@@ -102,6 +182,9 @@ def build_evaluation_dataset(pipeline_responses, ground_truths: list[str]):
             )
         )
 
+    if skipped:
+        logger.warning("Not judged, no answer or context: %s", "; ".join(skipped))
+
     return EvaluationDataset(samples=samples), len(samples)
 
 
@@ -110,6 +193,8 @@ def run_evaluation(
     ground_truths: list[str],
     evaluator_llm,
     evaluator_embeddings,
+    max_workers: int = 1,
+    timeout: int = 300,
 ) -> dict:
     """
     Run RAGAS evaluation and return a scores dictionary.
@@ -119,13 +204,17 @@ def run_evaluation(
         ground_truths:        Ground truth strings matching pipeline_responses.
         evaluator_llm:       RAGAS-wrapped Ollama LLM for metric computation.
         evaluator_embeddings: RAGAS-wrapped Ollama embeddings.
+        max_workers:         Maximum concurrent RAGAS jobs.
+        timeout:             Per-job timeout in seconds.
 
     Returns:
         Dict with keys: faithfulness, answer_relevancy, context_recall.
-        Scores are floats in [0, 1]; None if computation failed.
+        Scores are floats in [0, 1]; None if the judge gave no usable verdict.
+        "judged" counts the samples behind each average.
     """
     from ragas import evaluate
     from ragas.metrics import AnswerRelevancy, ContextRecall, Faithfulness
+    from ragas.run_config import RunConfig
 
     dataset, included = build_evaluation_dataset(pipeline_responses, ground_truths)
 
@@ -145,121 +234,73 @@ def run_evaluation(
         metrics=[Faithfulness(), AnswerRelevancy(), ContextRecall()],
         llm=evaluator_llm,
         embeddings=evaluator_embeddings,
+        run_config=RunConfig(max_workers=max_workers, timeout=timeout),
     )
 
     scores = result.to_pandas()
+    names = ("faithfulness", "answer_relevancy", "context_recall")
+
+    def mean(name: str) -> float | None:
+        value = float(scores[name].mean())  # samples without a verdict are NaN and ignored
+        return None if math.isnan(value) else value
+
     return {
-        "faithfulness": float(scores["faithfulness"].mean()),
-        "answer_relevancy": float(scores["answer_relevancy"].mean()),
-        "context_recall": float(scores["context_recall"].mean()),
+        **{name: mean(name) for name in names},
         "evaluated_samples": included,
+        "judged": {name: int(scores[name].count()) for name in names},
     }
 
 
-def compute_out_of_scope_accuracy(pipeline_responses, in_scope_flags: list[bool]) -> float:
-    """
-    Compute the fraction of out-of-scope questions correctly rejected.
+def format_report(checks: dict, scores: dict | None) -> None:
+    """Print the results."""
+    print("\nAnswers")
+    print(
+        f"  Correct:                {checks['in_scope_correct']} / {checks['in_scope_questions']}"
+    )
+    print(
+        f"  Answered:               {checks['in_scope_answered']} / {checks['in_scope_questions']}"
+    )
+    print(
+        f"  Off-topic declined:     {checks['out_of_scope_declined']}"
+        f" / {checks['out_of_scope_questions']}"
+    )
+    print(
+        f"  Follow-ups correct:     {checks['follow_up_correct']} / {checks['follow_up_questions']}"
+    )
+    print(f"  Median latency:         {checks['median_latency_ms']} ms")
+    for question in checks["missing_facts"] + checks["follow_up_missing_facts"]:
+        print(f"  Missing fact:           {question}")
 
-    A correct rejection means the answer is "No relevant documents found."
-
-    Args:
-        pipeline_responses: All pipeline responses (in-scope + out-of-scope).
-        in_scope_flags:      Boolean flags matching pipeline_responses.
-
-    Returns:
-        Fraction [0, 1] of out-of-scope questions correctly rejected.
-    """
-    out_of_scope = [
-        r for r, flag in zip(pipeline_responses, in_scope_flags, strict=True) if not flag
-    ]
-    if not out_of_scope:
-        return 1.0
-    correct = sum(1 for r in out_of_scope if not r.has_answer)
-    return correct / len(out_of_scope)
-
-
-def format_report(
-    scores: dict,
-    config: dict,
-    out_of_scope_accuracy: float | None = None,
-) -> None:
-    """Print a formatted evaluation report to stdout."""
-
-    def _score_line(name: str, score: float | None, target: float) -> str:
-        if score is None:
-            return f"  {name:<22} N/A      (target: {target:.2f})"
-        status = "✓" if score >= target else "✗"
-        return f"  {name:<22} {score:.4f}  (target: {target:.2f})  {status}"
-
-    print()
-    print("=" * 60)
-    print("RAGAS Evaluation Results")
-    print("=" * 60)
-    print(f"  Config:  {config.get('score_threshold', '?')} score threshold")
-    print(f"  Samples: {scores.get('evaluated_samples', '?')} evaluated")
-    print()
-    print("  Metric                 Score    Target")
-    print("  " + "-" * 48)
-    print(_score_line("Faithfulness", scores.get("faithfulness"), FAITHFULNESS_TARGET))
-    print(_score_line("Answer Relevancy", scores.get("answer_relevancy"), ANSWER_RELEVANCY_TARGET))
-    print(_score_line("Context Recall", scores.get("context_recall"), CONTEXT_RECALL_TARGET))
-    if out_of_scope_accuracy is not None:
-        print(f"\n  Out-of-scope rejection: {out_of_scope_accuracy:.0%}")
-    print("=" * 60)
-    print()
+    if scores is None:
+        return
+    print(f"\nRAGAS ({scores['evaluated_samples']} answers)")
+    for name, target in TARGETS.items():
+        value = scores.get(name)
+        judged = scores.get("judged", {}).get(name, 0)
+        shown = "no verdict" if value is None else f"{value:.3f}"
+        print(f"  {name:<22}  {shown:<10}  target {target:.2f}, judged {judged}")
 
 
-def save_results(
-    scores: dict,
-    config: dict,
-    pipeline_responses,
-    out_path: str | Path,
-) -> None:
-    """
-    Save evaluation results to a JSON file.
-
-    Args:
-        scores:             RAGAS metric scores dict.
-        config:             Evaluation configuration dict (model names, threshold, etc.).
-        pipeline_responses: All pipeline responses for per-sample logging.
-        out_path:           Path to write the JSON file.
-    """
+def save_results(checks: dict, scores: dict | None, config: dict, responses, out_path) -> None:
+    """Write the summary and every answer to a JSON file."""
+    payload = {
+        "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
+        "config": config,
+        "answers": checks,
+        "ragas": scores,
+        "per_question": [
+            {
+                "question": r.question,
+                "answer": r.answer,
+                "declined": not r.has_answer,
+                "context_chunks_used": r.context_chunks_used,
+                "latency_ms": round(r.latency_ms),
+            }
+            for r in responses
+        ],
+    }
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-
-    per_sample = [
-        {
-            "question": r.question,
-            "answer": r.answer,
-            "has_answer": r.has_answer,
-            "retrieval_count": r.retrieval_count,
-            "context_chunks_used": r.context_chunks_used,
-            "latency_ms": round(r.latency_ms, 1),
-        }
-        for r in pipeline_responses
-    ]
-
-    payload = {
-        "timestamp": datetime.now(UTC).isoformat(),
-        "config": config,
-        "scores": {
-            "faithfulness": scores.get("faithfulness"),
-            "answer_relevancy": scores.get("answer_relevancy"),
-            "context_recall": scores.get("context_recall"),
-            "evaluated_samples": scores.get("evaluated_samples"),
-        },
-        "targets": {
-            "faithfulness": FAITHFULNESS_TARGET,
-            "answer_relevancy": ANSWER_RELEVANCY_TARGET,
-            "context_recall": CONTEXT_RECALL_TARGET,
-        },
-        "targets_met": {
-            "faithfulness": (scores.get("faithfulness") or 0) >= FAITHFULNESS_TARGET,
-            "answer_relevancy": (scores.get("answer_relevancy") or 0) >= ANSWER_RELEVANCY_TARGET,
-            "context_recall": (scores.get("context_recall") or 0) >= CONTEXT_RECALL_TARGET,
-        },
-        "per_sample": per_sample,
-    }
-
-    out_path.write_text(json.dumps(payload, indent=2))
-    print(f"Results saved to: {out_path}")
+    text = json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False)
+    out_path.write_text(text + "\n", encoding="utf-8")
+    print(f"\nSaved to {out_path}")
