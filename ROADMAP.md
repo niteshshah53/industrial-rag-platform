@@ -500,7 +500,7 @@ Bring the system to portfolio-complete quality. Add multi-format document suppor
 
 ### Why This Phase Is Not Optional
 
-The gap between "it works on my machine" and "it looks production-ready to a hiring manager" is exactly what this phase closes. The technical heavy lifting is done by Phase 4. Phase 5 is about making the quality of that work visible.
+The gap between "it works on my machine" and "it is easy for others to run and review" is exactly what this phase closes. The technical heavy lifting is done by Phase 4. Phase 5 is about making the quality of that work visible.
 
 A recruiter reviewing a GitHub repository spends approximately 90 seconds before deciding whether to pass it to an engineer. This phase determines what they see in those 90 seconds.
 
@@ -889,7 +889,7 @@ A common question: what can be said about this project after each phase?
 ---
 
 *Created: 2026-06-12*
-*Reviewed against: PRD.md, ARCHITECTURE.md v2, CLAUDE.md*
+*Reviewed against: PRD.md, ARCHITECTURE.md v2*
 
 ---
 
@@ -897,7 +897,7 @@ A common question: what can be said about this project after each phase?
 
 ### Goal
 
-Transform the working AI product from Phase 6 into a production-grade platform with features that differentiate it from basic RAG demos: streaming responses, conversation memory, and enhanced citations.
+Transform the working AI product from Phase 6 into a fuller platform with features that differentiate it from basic RAG demos: streaming responses, conversation memory, and enhanced citations.
 
 These features are chosen for maximum impact-to-effort ratio and represent real-world requirements that production AI systems must address.
 

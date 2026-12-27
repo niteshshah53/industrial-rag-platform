@@ -2,7 +2,7 @@
 
 > Upload technical documents. Ask questions in natural language. Get grounded answers with source citations — powered entirely by open-source models running locally.
 
-A production-grade **Retrieval-Augmented Generation (RAG)** platform built for industrial documentation. Designed and implemented from scratch as a portfolio project targeting AI Engineer roles, demonstrating end-to-end AI system design: document ingestion, vector search, LangGraph agent orchestration, streaming REST API, React web interface, and RAGAS evaluation.
+A **Retrieval-Augmented Generation (RAG)** platform for industrial documentation. Built as a portfolio project targeting AI Engineer roles, demonstrating end-to-end AI system design: document ingestion, vector search, LangGraph agent orchestration, streaming REST API, React web interface, and RAGAS evaluation.
 
 ---
 
@@ -10,7 +10,7 @@ A production-grade **Retrieval-Augmented Generation (RAG)** platform built for i
 
 1. **Upload** technical documents (PDF, DOCX, TXT) via a ChatGPT-style web interface or REST API
 2. **Process** documents automatically — extract text, chunk, embed, store in Qdrant
-3. **Chat** using natural language; the LLM only answers from retrieved context, never invents facts
+3. **Chat** using natural language; the LLM is instructed to answer only from the retrieved context
 4. **Stream** answers token-by-token with a live typing indicator; stop mid-stream with one click
 5. **Cite** every answer — document name, page number, relevance percentage, and passage preview
 6. **Group** documents into collections and query across multiple documents at once
@@ -42,17 +42,22 @@ A production-grade **Retrieval-Augmented Generation (RAG)** platform built for i
 
 ## Benchmark Results
 
-Evaluated on a 23-question hydraulic systems benchmark dataset:
+Checked on a 23-question hydraulic systems benchmark dataset:
 
-| Metric | Result |
+| Check | Result |
 |--------|--------|
 | In-scope answer rate | **20 / 20 (100%)** |
 | Out-of-scope rejection | **3 / 3 (100%)** |
-| Faithfulness | ≥ 0.80 target — grounded answers, no hallucination |
-| Answer Relevancy | ≥ 0.80 target — on-topic responses |
-| Context Recall | ≥ 0.75 target — retrieval quality |
 
-The system correctly answered every domain question and rejected all out-of-scope questions (e.g. "What is the capital of France?") without hallucinating.
+Targets for the RAGAS metrics (goals, not measured results):
+
+| Metric | Target |
+|--------|--------|
+| Faithfulness | ≥ 0.80 |
+| Answer Relevancy | ≥ 0.80 |
+| Context Recall | ≥ 0.75 |
+
+On this dataset the system answered every in-scope question and declined all out-of-scope ones (e.g. "What is the capital of France?").
 
 ---
 
@@ -63,7 +68,7 @@ The system correctly answered every domain question and rejected all out-of-scop
 ### 1. Clone and configure
 
 ```bash
-git clone <repo-url>
+git clone https://github.com/niteshshah53/industrial-rag-platform.git
 cd industrial-rag-platform
 cp .env.example .env
 ```
@@ -339,7 +344,7 @@ industrial-rag-platform/
 │   └── Dockerfile               # Node build → nginx serve
 ├── evaluation/
 │   ├── datasets/                # 23-question industrial benchmark
-│   ├── results/                 # baseline.json (committed)
+│   ├── results/                 # Local evaluation output (not committed)
 │   └── run_ragas.py             # Evaluation CLI
 ├── tests/
 │   ├── unit/                    # 234 tests, zero external dependencies
@@ -380,5 +385,5 @@ industrial-rag-platform/
 | **Reverse proxy** | nginx (alpine) | Serves SPA + proxies `/api/*` to FastAPI — eliminates CORS |
 | **Containerisation** | Docker + Compose | Multi-service orchestration, health-check ordering |
 | **Backend language** | Python 3.12 | Type hints throughout, async-first |
-| **Testing** | Pytest | 234 unit and integration tests |
-| **Linting** | Ruff + Black | Zero-violation lint gate on every change |
+| **Testing** | Pytest | 234 unit tests, plus integration tests |
+| **Linting** | Ruff + Black | Linting and formatting |
